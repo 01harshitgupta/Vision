@@ -42,6 +42,14 @@ class Settings:
     planner_max_retries: int = field(
         default_factory=lambda: int(os.getenv("PLANNER_MAX_RETRIES", "2"))
     )
+    permission_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("PERMISSION_TIMEOUT_SECONDS", "120"))
+    )
+    db_path: Path = field(
+        default_factory=lambda: Path(
+            os.getenv("JARVIS_DB_PATH", str(PROJECT_ROOT / "backend" / "jarvis.db"))
+        )
+    )
 
     cors_origins: list[str] = field(
         default_factory=lambda: _parse_csv(

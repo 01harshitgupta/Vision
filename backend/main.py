@@ -12,23 +12,36 @@ from fastapi.middleware.cors import CORSMiddleware
 from agent.orchestrator import TaskOrchestrator
 from agent.planner import Planner
 from agent.schemas import HealthResponse
+from agent.verifier import ActionVerifier
 from api.routes_commands import router as commands_router
+from api.routes_security import router as security_router
 from api.routes_tasks import router as tasks_router
 from api.ws import WebSocketManager
 from api.ws import router as ws_router
 from config import Settings, get_settings
+from security.audit_log import AuditLog
+from security.permissions import PermissionManager
 from services.app_launcher import AppLauncher
 from services.health import HealthService
 from services.ollama_client import OllamaClient
 from tools.app_control import build_launch_app_tool
 from tools.echo import build_echo_tool
+from tools.keyboard_mouse import build_click_tool, build_press_keys_tool, build_type_text_tool
 from tools.registry import ToolRegistry
+from tools.screenshot import build_screenshot_tool
+from tools.ui_automation import (
+    build_close_app_tool,
+    build_focus_window_tool,
+    build_read_ui_tool,
+)
 
 
 def create_app(
     settings: Settings | None = None,
     ollama_client: OllamaClient | None = None,
     app_launcher: AppLauncher | None = None,
+    audit_log: AuditLog | None = None,
+    verifier: ActionVerifier | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
 
@@ -40,8 +53,26 @@ def create_app(
     ws_manager = WebSocketManager()
     launcher = app_launcher or AppLauncher()
     registry = ToolRegistry()
+
+    # Phase 1 tools
     registry.register(build_echo_tool(timeout_seconds=min(10.0, cfg.tool_timeout_seconds)))
     registry.register(build_launch_app_tool(launcher, timeout_seconds=cfg.tool_timeout_seconds))
+
+    # Phase 2 desktop automation tools
+    registry.register(build_focus_window_tool(timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_read_ui_tool(timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_screenshot_tool(timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_close_app_tool(timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_type_text_tool(timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_press_keys_tool(timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_click_tool(timeout_seconds=cfg.tool_timeout_seconds))
+
+    db_audit = audit_log or AuditLog(cfg.db_path)
+    permissions = PermissionManager(
+        emit_event=ws_manager.broadcast,
+        timeout_seconds=cfg.permission_timeout_seconds,
+    )
+    action_verifier = verifier or ActionVerifier()
 
     ollama = ollama_client or OllamaClient(
         base_url=cfg.ollama_base_url,
@@ -54,6 +85,9 @@ def create_app(
         planner=planner,
         registry=registry,
         emit_event=ws_manager.broadcast,
+        permissions=permissions,
+        verifier=action_verifier,
+        audit_log=db_audit,
     )
     health_service = HealthService(version=cfg.version, ollama=ollama)
 
@@ -67,6 +101,8 @@ def create_app(
     app.state.ws_manager = ws_manager
     app.state.registry = registry
     app.state.ollama = ollama
+    app.state.audit_log = db_audit
+    app.state.permissions = permissions
     app.state.orchestrator = orchestrator
     app.state.health_service = health_service
 
@@ -89,6 +125,7 @@ def create_app(
 
     app.include_router(commands_router)
     app.include_router(tasks_router)
+    app.include_router(security_router)
     app.include_router(ws_router)
     return app
 

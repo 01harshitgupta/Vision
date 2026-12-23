@@ -6,13 +6,13 @@
 - **CPU / RAM:** Intel Core Ultra 5 225H (14 cores) / 15.2 GB RAM
 - **Node / npm:** v26.14.0 / 11.21.3
 - **Python (backend venv):** 3.12.10 (`py -3.12 -m venv backend\.venv`)
-- **Ollama:** Not yet installed on host machine (handled gracefully; required for live NL planning)
+- **Ollama:** Installed & live at `http://127.0.0.1:11434` (`model_available=True` verified during Phase 2 smoke test)
 
 ---
 
 ## Phases
 
-### Phase 1 — Foundation (`completed` — pending live Ollama install for NL "open notepad" check)
+### Phase 1 — Foundation (`completed`)
 - [x] Workspace and environment inspection
 - [x] Architecture & dependency plan approved
 - [x] Git repository initialized with `origin`
@@ -26,31 +26,30 @@
 - [x] React + TS UI (dark charcoal + amber, `StatusPill`, chat view, collapsible `TaskTimeline`, `EmergencyStopButton`, live health pill)
 - [x] Unit/integration tests (`pytest`, `vitest`) + lint + typecheck + production build
 - [x] Live backend smoke test (`/health`, `/tools`, Windows app discovery = 68 apps)
-- [x] Committed & pushed to `origin/main`
+- [x] Committed & pushed to `origin/main` (`0f86fab`)
 
-#### Phase 1 Manual Verification Checklist
-- [x] `pytest` passes — 12/12 passed (planner, registry, app_launcher, orchestrator, API/WS)
+### Phase 2 — Desktop Automation (`completed` — interactive GUI check pending user session)
+- [x] Backend deps installed: `pywinauto`, `pyautogui`, `Pillow`, `psutil`
+- [x] Tiered `PermissionManager` (`read` auto, `write`/`destructive`/`network`/`terminal` gated over WS + REST, 120s deny-by-default, `allow_for_task` for `write` only, Emergency STOP cancels pending)
+- [x] SQLite `AuditLog` (`backend/security/audit_log.py`) with secret/token/sensitive masking & screenshot data omission + `GET /audit`
+- [x] `ActionVerifier` (`backend/agent/verifier.py`) checking PIDs, foreground window title, close counts, screenshot bytes, UI elements
+- [x] Desktop tools registered (9 total): `echo`, `launch_app`, `focus_window`, `read_ui`, `screenshot`, `close_app`, `type_text`, `press_keys`, `click`
+- [x] Multi-step planner prompt updated (`requires_permission: true` for non-read tools)
+- [x] REST routes `POST /permissions/{request_id}/decision` and `GET /audit`
+- [x] Frontend `ApprovalDialog`, `AuditLogViewer` drawer, inline screenshot preview in `TaskTimeline`
+- [x] Fixed `read_ui` bug caught by live Windows check (`Desktop.get_active()` does not exist in pywinauto UIA; replaced with `GetForegroundWindow()` + `desktop.window(handle=hwnd).wrapper_object()`)
+
+#### Phase 2 Verification Checklist
 - [x] `ruff check .` passes — All checks passed
-- [x] `npm run typecheck` passes (both `tsconfig.node.json` and `tsconfig.web.json`)
-- [x] `npm test` passes — 4/4 passed (`vitest`)
-- [x] `npm run build` succeeds (`out/main/main.js`, `out/preload/preload.js`, `out/renderer/`)
-- [x] Backend starts on `127.0.0.1:8765` and `/health` + `/tools` respond cleanly
-- [x] Electron binary resolved at `node_modules\electron\dist\electron.exe`
-- [ ] Interactive GUI check: run `npm run dev` to visually confirm Electron window spawns backend & connects WS
-- [ ] Live LLM check: install Ollama (`winget install Ollama.Ollama`), run `ollama pull qwen2.5:3b-instruct`, then type `"open notepad"` in the UI
-
-#### Notes / Environment Findings
-- **npm 11 + Node v26:** Postinstall scripts are skipped by default (`electron` and `esbuild`). If `node_modules\electron\dist\electron.exe` is missing after `npm install`, extract the cached `electron-v33*.zip` from `%LOCALAPPDATA%\electron\Cache` into `node_modules\electron\dist` and write `electron.exe` to `node_modules\electron\path.txt` (or run `npm install-scripts approve electron esbuild`).
-- **Build entry mismatch fixed:** `electron-vite` emits `out/main/main.js` and `out/preload/preload.js`; `package.json` `main` and `electron/main.ts` `preload` were updated to match.
-- **Starlette deprecation warning:** `TestClient` emits a non-blocking warning about `httpx` vs `httpx2` in the latest Starlette; runtime behavior is unaffected.
-
-### Phase 2 — Desktop Automation (`pending`)
-- [ ] Keyboard/mouse tools (`pyautogui` with failsafe)
-- [ ] UI automation (`pywinauto` UIA backend)
-- [ ] Screenshot capture (`Pillow`) & `read_ui`
-- [ ] Post-action verification engine
-- [ ] Permission manager (tiers + approval dialog over WS)
-- [ ] Audit log
+- [x] `pytest` passes — 22/22 passed
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes — 6/6 passed
+- [x] `npm run build` succeeds
+- [x] Live backend smoke test confirms `/health` (`ollama.reachable=True`, `model_available=True`), `/tools` (9 tools with tiers), and `/audit`
+- [x] Live Ollama planning verified with `qwen2.5:3b-instruct`: `"open notepad"` → valid single-step `launch_app(app_name="notepad")` plan (`requires_permission=False`)
+- [x] Pillow `1920x1080` → `1280x720` JPEG pipeline verified (`5686 bytes`)
+- [x] Committed & pushed to `origin/main`
+- [ ] Interactive desktop check (run `npm run dev` in interactive Windows session): confirm live `screenshot`, `read_ui`, `focus_window`, and an approved `type_text` step in `ApprovalDialog` (background agent shell has no foreground window / GDI screen access)
 
 ### Phase 3 — Voice (`pending`)
 - [ ] `faster-whisper` (CPU, int8) STT

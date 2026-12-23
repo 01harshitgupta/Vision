@@ -1,4 +1,4 @@
-"""Task orchestrator: state machine, execution, cancellation, and WS event emission."""
+"""Task orchestrator: state machine, permissions, verification, audit log, and WS events."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any
 from agent.planner import Planner, PlannerUnavailableError, PlanningError
 from agent.schemas import (
     AgentState,
+    PermissionTier,
     StepStatus,
     TaskRecord,
     TaskStatus,
@@ -19,6 +20,9 @@ from agent.schemas import (
     WSEvent,
     utc_now_iso,
 )
+from agent.verifier import ActionVerifier
+from security.audit_log import AuditLog
+from security.permissions import PermissionManager
 from tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -27,17 +31,23 @@ EventEmitter = Callable[[WSEvent], Awaitable[None]]
 
 
 class TaskOrchestrator:
-    """Executes one task at a time with full cancellation support."""
+    """Executes one task at a time with permission gating, verification, and STOP support."""
 
     def __init__(
         self,
         planner: Planner,
         registry: ToolRegistry,
         emit_event: EventEmitter,
+        permissions: PermissionManager | None = None,
+        verifier: ActionVerifier | None = None,
+        audit_log: AuditLog | None = None,
     ) -> None:
         self.planner = planner
         self.registry = registry
         self._emit = emit_event
+        self.permissions = permissions
+        self.verifier = verifier or ActionVerifier()
+        self.audit_log = audit_log
 
         self.state: AgentState = AgentState.IDLE
         self.active_task_id: str | None = None
@@ -64,6 +74,32 @@ class TaskOrchestrator:
             )
         )
 
+    def _audit(
+        self,
+        *,
+        actor: str,
+        action: str,
+        target: str | None = None,
+        permission_tier: str | None = None,
+        approved_by_user: bool | None = None,
+        result: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        if self.audit_log is None:
+            return
+        try:
+            self.audit_log.record(
+                actor=actor,
+                action=action,
+                target=target,
+                permission_tier=permission_tier,
+                approved_by_user=approved_by_user,
+                result=result,
+                details=details,
+            )
+        except Exception:  # noqa: BLE001 - never crash execution due to audit write
+            logger.exception("Failed to write audit log row for action=%s", action)
+
     async def submit(self, instruction: str) -> TaskRecord:
         cleaned = instruction.strip()
         if not cleaned:
@@ -82,6 +118,14 @@ class TaskOrchestrator:
             self._tasks[task_id] = record
             self.active_task_id = task_id
 
+            self._audit(
+                actor="user",
+                action="task_submitted",
+                target=task_id,
+                result="accepted",
+                details={"instruction": cleaned[:500]},
+            )
+
             runner = asyncio.create_task(self._run_task(task_id), name=f"jarvis-task-{task_id[:8]}")
             self._runners[task_id] = runner
             return record
@@ -90,6 +134,9 @@ class TaskOrchestrator:
         record = self._tasks.get(task_id)
         if record is None:
             return False, None
+
+        if self.permissions is not None:
+            self.permissions.clear_task(task_id)
 
         runner = self._runners.get(task_id)
         if runner and not runner.done():
@@ -103,6 +150,8 @@ class TaskOrchestrator:
     async def shutdown(self) -> None:
         """Cancel any active task cleanly when shutting down."""
         for task_id in list(self._runners.keys()):
+            if self.permissions is not None:
+                self.permissions.clear_task(task_id)
             runner = self._runners[task_id]
             if not runner.done():
                 runner.cancel()
@@ -179,10 +228,65 @@ class TaskOrchestrator:
                 )
             )
 
-            await self._set_state(AgentState.EXECUTING, f"Executing: {plan.goal}")
             summaries: list[str] = []
 
             for step in record.steps:
+                tier = self._get_tool_tier(step.tool_name)
+                approved_flag: bool | None = None
+
+                # 1. Permission gate
+                if self.permissions is not None and self.permissions.requires_approval(
+                    task_id, tier
+                ):
+                    await self._set_state(
+                        AgentState.WAITING_PERMISSION,
+                        f"Awaiting permission for '{step.tool_name}' ({tier.value})",
+                    )
+                    approved, reason = await self.permissions.request_approval(
+                        task_id=task_id,
+                        step_id=step.id,
+                        tool_name=step.tool_name,
+                        args=step.args,
+                        tier=tier,
+                        reason=step.expected_outcome or f"Execute {step.tool_name}",
+                    )
+                    approved_flag = approved
+                    self._audit(
+                        actor="user",
+                        action="permission_decision",
+                        target=step.tool_name,
+                        permission_tier=tier.value,
+                        approved_by_user=approved,
+                        result=reason,
+                        details={"task_id": task_id, "step_id": step.id, "args": step.args},
+                    )
+                    if not approved:
+                        step.status = StepStatus.SKIPPED
+                        step.error = f"Permission denied: {reason}"
+                        step.completed_at = utc_now_iso()
+                        await self._emit(
+                            WSEvent(
+                                type="step_result",
+                                payload={
+                                    "task_id": task_id,
+                                    "step_id": step.id,
+                                    "tool": step.tool_name,
+                                    "success": False,
+                                    "result": {},
+                                    "error": step.error,
+                                    "evidence": None,
+                                },
+                            )
+                        )
+                        await self._fail_task(
+                            record,
+                            "PERMISSION_DENIED",
+                            f"Stopped before '{step.tool_name}': {reason}",
+                        )
+                        return
+
+                # 2. Execute tool
+                await self._set_state(AgentState.EXECUTING, f"Executing: {step.tool_name}")
                 step.status = StepStatus.RUNNING
                 step.started_at = utc_now_iso()
                 await self._emit(
@@ -198,10 +302,32 @@ class TaskOrchestrator:
                 )
 
                 result = await self.registry.execute(step.tool_name, step.args)
+
+                # 3. Verify outcome
+                verification = await self.verifier.verify(step.tool_name, step.args, result)
                 step.completed_at = utc_now_iso()
+                step_ok = result.success and verification.passed
                 step.result = result
-                step.status = StepStatus.SUCCESS if result.success else StepStatus.FAILED
-                step.error = result.error
+                step.status = StepStatus.SUCCESS if step_ok else StepStatus.FAILED
+                step.error = result.error if not result.success else (
+                    None if verification.passed else verification.evidence
+                )
+                evidence_text = verification.evidence or result.evidence
+
+                self._audit(
+                    actor="agent",
+                    action=step.tool_name,
+                    target=step.id,
+                    permission_tier=tier.value,
+                    approved_by_user=approved_flag,
+                    result="success" if step_ok else "failed",
+                    details={
+                        "task_id": task_id,
+                        "args": step.args,
+                        "evidence": evidence_text,
+                        "error": step.error,
+                    },
+                )
 
                 await self._emit(
                     WSEvent(
@@ -210,42 +336,22 @@ class TaskOrchestrator:
                             "task_id": task_id,
                             "step_id": step.id,
                             "tool": step.tool_name,
-                            "success": result.success,
+                            "success": step_ok,
                             "result": result.data,
-                            "error": result.error,
-                            "evidence": result.evidence,
+                            "error": step.error,
+                            "evidence": evidence_text,
                         },
                     )
                 )
 
-                if not result.success:
-                    record.status = TaskStatus.FAILED
-                    record.error = result.error or f"Step '{step.id}' failed."
-                    record.completed_at = utc_now_iso()
-                    await self._emit(
-                        WSEvent(
-                            type="error",
-                            payload={
-                                "task_id": task_id,
-                                "code": "STEP_FAILED",
-                                "message": record.error,
-                            },
-                        )
-                    )
-                    await self._emit(
-                        WSEvent(
-                            type="task_complete",
-                            payload={
-                                "task_id": task_id,
-                                "status": record.status.value,
-                                "summary": record.error,
-                            },
-                        )
-                    )
-                    await self._set_state(AgentState.FAILED, record.error)
+                if not step_ok:
+                    err_msg = step.error or f"Step '{step.id}' failed verification."
+                    await self._fail_task(record, "STEP_FAILED", err_msg)
                     return
 
-                summaries.append(self._summarize_step(step.tool_name, result.data, result.evidence))
+                summaries.append(
+                    self._summarize_step(step.tool_name, result.data, evidence_text)
+                )
 
             record.status = TaskStatus.COMPLETED
             joined = " ".join(s for s in summaries if s).strip()
@@ -285,6 +391,12 @@ class TaskOrchestrator:
                     step.completed_at = utc_now_iso()
                 elif step.status == StepStatus.PENDING:
                     step.status = StepStatus.SKIPPED
+            self._audit(
+                actor="user",
+                action="task_cancelled",
+                target=task_id,
+                result="cancelled",
+            )
             await self._emit(
                 WSEvent(
                     type="task_complete",
@@ -309,9 +421,16 @@ class TaskOrchestrator:
             await self._fail_task(record, "INTERNAL_ERROR", f"Unexpected error: {exc}")
 
         finally:
+            if self.permissions is not None:
+                self.permissions.clear_task(task_id)
             if self.active_task_id == task_id:
                 self.active_task_id = None
             self._runners.pop(task_id, None)
+
+    def _get_tool_tier(self, tool_name: str) -> PermissionTier:
+        if self.registry.has(tool_name):
+            return self.registry.get(tool_name).permission_tier
+        return PermissionTier.WRITE
 
     async def _fail_task(self, record: TaskRecord, code: str, message: str) -> None:
         record.status = TaskStatus.FAILED

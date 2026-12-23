@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useRef } from 'react'
-import { Cpu, PlugZap, ShieldCheck, Terminal, Wifi, WifiOff } from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Cpu, History, PlugZap, ShieldCheck, Terminal, Wifi, WifiOff } from 'lucide-react'
+import { ApprovalDialog } from '@/components/ApprovalDialog'
+import { AuditLogViewer } from '@/components/AuditLogViewer'
 import { ChatInput } from '@/components/ChatInput'
 import { ChatMessage } from '@/components/ChatMessage'
 import { EmergencyStopButton } from '@/components/EmergencyStopButton'
@@ -27,6 +29,9 @@ export function App(): React.JSX.Element {
     timeline,
     timelineOpen,
     isSubmitting,
+    pendingPermission,
+    auditOpen,
+    auditEntries,
     setBackendConnected,
     setWsConnected,
     setHealth,
@@ -34,11 +39,16 @@ export function App(): React.JSX.Element {
     setSubmitting,
     setTimelineOpen,
     setActiveTaskId,
+    setPendingPermission,
+    setAuditOpen,
+    setAuditEntries,
     addUserMessage,
     addErrorMessage,
     handleWSEvent
   } = useJarvisStore()
 
+  const [permissionBusy, setPermissionBusy] = useState(false)
+  const [auditLoading, setAuditLoading] = useState(false)
   const apiRef = useRef<JarvisApiClient | null>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
 
@@ -47,9 +57,24 @@ export function App(): React.JSX.Element {
       activeTaskId !== null ||
       agentState === 'Thinking' ||
       agentState === 'Planning' ||
-      agentState === 'Executing',
+      agentState === 'Executing' ||
+      agentState === 'WaitingPermission',
     [activeTaskId, agentState]
   )
+
+  const refreshAudit = useCallback(async () => {
+    const api = apiRef.current
+    if (!api) return
+    setAuditLoading(true)
+    try {
+      const entries = await api.getAuditLog(50)
+      setAuditEntries(entries)
+    } catch {
+      // keep existing entries on transient error
+    } finally {
+      setAuditLoading(false)
+    }
+  }, [setAuditEntries])
 
   useEffect(() => {
     let wsClient: JarvisWSClient | null = null
@@ -123,9 +148,31 @@ export function App(): React.JSX.Element {
     if (!api || !activeTaskId) return
     try {
       await api.cancelTask(activeTaskId)
+      setPendingPermission(null)
     } catch (err) {
       addErrorMessage(err instanceof Error ? err.message : 'Failed to cancel task.')
     }
+  }
+
+  const handlePermissionDecision = async (approved: boolean, allowForTask: boolean) => {
+    const api = apiRef.current
+    if (!api || !pendingPermission) return
+    setPermissionBusy(true)
+    try {
+      await api.submitPermissionDecision(pendingPermission.requestId, approved, allowForTask)
+      setPendingPermission(null)
+      if (auditOpen) void refreshAudit()
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Failed to submit permission decision.')
+    } finally {
+      setPermissionBusy(false)
+    }
+  }
+
+  const handleToggleAudit = () => {
+    const next = !auditOpen
+    setAuditOpen(next)
+    if (next) void refreshAudit()
   }
 
   const ollamaOnline = Boolean(health?.ollama.reachable)
@@ -141,11 +188,24 @@ export function App(): React.JSX.Element {
           </div>
           <div>
             <h1 className="text-sm font-semibold tracking-widest text-zinc-100">JARVIS</h1>
-            <p className="text-[11px] text-zinc-500">Phase 1 · Local Windows Agent</p>
+            <p className="text-[11px] text-zinc-500">Phase 2 · Desktop Automation Agent</p>
           </div>
         </div>
 
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleToggleAudit}
+            disabled={!backendConnected}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] transition-colors disabled:opacity-50 ${
+              auditOpen
+                ? 'border-amber-accent/50 bg-amber-accent/15 text-amber-soft'
+                : 'border-border bg-surface text-zinc-300 hover:bg-obsidian'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            Audit
+          </button>
           <span
             className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] ${
               backendConnected && wsConnected
@@ -192,7 +252,7 @@ export function App(): React.JSX.Element {
             Registered Tools
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2 overflow-y-auto pr-1">
             {tools.length === 0 ? (
               <p className="text-xs text-zinc-500">Waiting for backend tool catalog...</p>
             ) : (
@@ -302,7 +362,23 @@ export function App(): React.JSX.Element {
             <EmergencyStopButton active={isBusy} onStop={() => void handleStop()} />
           </footer>
         </main>
+
+        {/* Audit Log Drawer */}
+        <AuditLogViewer
+          open={auditOpen}
+          entries={auditEntries}
+          loading={auditLoading}
+          onRefresh={() => void refreshAudit()}
+          onClose={() => setAuditOpen(false)}
+        />
       </div>
+
+      {/* Blocking Permission Approval Dialog */}
+      <ApprovalDialog
+        request={pendingPermission}
+        busy={permissionBusy}
+        onDecide={(approved, allowForTask) => void handlePermissionDecision(approved, allowForTask)}
+      />
     </div>
   )
 }

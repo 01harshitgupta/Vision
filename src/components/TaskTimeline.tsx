@@ -57,6 +57,18 @@ function StepCard({ step }: { step: TimelineStep }): React.JSX.Element {
               {step.evidence}
             </div>
           )}
+          {typeof step.result?.image_data_url === 'string' && (
+            <div>
+              <div className="mb-1 text-[10px] uppercase tracking-wider text-zinc-500">
+                Captured Screenshot
+              </div>
+              <img
+                src={step.result.image_data_url}
+                alt={`Screenshot captured by ${step.tool}`}
+                className="max-h-40 rounded border border-border object-contain"
+              />
+            </div>
+          )}
           {step.error && (
             <div className="text-red-300">
               <span className="text-zinc-500">Error: </span>

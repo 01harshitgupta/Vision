@@ -139,6 +139,29 @@ class HealthResponse(BaseModel):
     ollama: OllamaStatus
 
 
+class PermissionDecision(BaseModel):
+    approved: bool
+    allow_for_task: bool = False
+
+
+class PermissionDecisionResponse(BaseModel):
+    request_id: str
+    resolved: bool
+    approved: bool
+
+
+class AuditLogEntry(BaseModel):
+    id: int
+    timestamp: str
+    actor: str
+    action: str
+    target: str | None = None
+    permission_tier: str | None = None
+    approved_by_user: bool | None = None
+    result: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
 class WSEvent(BaseModel):
     type: str
     payload: dict[str, Any]

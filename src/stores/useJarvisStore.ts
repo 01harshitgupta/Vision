@@ -1,9 +1,12 @@
 import { create } from 'zustand'
 import {
   AgentStateSchema,
+  PermissionTierSchema,
   type AgentState,
+  type AuditLogEntry,
   type ChatEntry,
   type HealthResponse,
+  type PermissionRequestItem,
   type TimelineStep,
   type ToolSpec,
   type WSEvent
@@ -23,6 +26,9 @@ interface JarvisStore {
   timeline: TimelineStep[]
   timelineOpen: boolean
   isSubmitting: boolean
+  pendingPermission: PermissionRequestItem | null
+  auditOpen: boolean
+  auditEntries: AuditLogEntry[]
 
   setBackendConnected: (connected: boolean) => void
   setWsConnected: (connected: boolean) => void
@@ -31,6 +37,9 @@ interface JarvisStore {
   setSubmitting: (submitting: boolean) => void
   setTimelineOpen: (open: boolean) => void
   setActiveTaskId: (taskId: string | null) => void
+  setPendingPermission: (req: PermissionRequestItem | null) => void
+  setAuditOpen: (open: boolean) => void
+  setAuditEntries: (entries: AuditLogEntry[]) => void
   addUserMessage: (content: string) => void
   addErrorMessage: (content: string, taskId?: string) => void
   handleWSEvent: (event: WSEvent) => void
@@ -57,6 +66,9 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   timeline: [],
   timelineOpen: true,
   isSubmitting: false,
+  pendingPermission: null,
+  auditOpen: false,
+  auditEntries: [],
 
   setBackendConnected: (connected) => set({ backendConnected: connected }),
   setWsConnected: (connected) => set({ wsConnected: connected }),
@@ -71,6 +83,9 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   setSubmitting: (isSubmitting) => set({ isSubmitting }),
   setTimelineOpen: (timelineOpen) => set({ timelineOpen }),
   setActiveTaskId: (activeTaskId) => set({ activeTaskId }),
+  setPendingPermission: (pendingPermission) => set({ pendingPermission }),
+  setAuditOpen: (auditOpen) => set({ auditOpen }),
+  setAuditEntries: (auditEntries) => set({ auditEntries }),
 
   addUserMessage: (content) =>
     set((state) => ({
@@ -107,18 +122,37 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
       case 'status': {
         const parsedState = AgentStateSchema.safeParse(p.state)
         const taskId = typeof p.task_id === 'string' ? p.task_id : null
+        const terminal =
+          parsedState.success &&
+          (parsedState.data === 'Completed' ||
+            parsedState.data === 'Failed' ||
+            parsedState.data === 'Cancelled' ||
+            parsedState.data === 'Idle')
         set((state) => ({
           agentState: parsedState.success ? parsedState.data : state.agentState,
           statusMessage: typeof p.message === 'string' ? p.message : state.statusMessage,
-          activeTaskId:
-            parsedState.success &&
-            (parsedState.data === 'Completed' ||
-              parsedState.data === 'Failed' ||
-              parsedState.data === 'Cancelled' ||
-              parsedState.data === 'Idle')
-              ? null
-              : (taskId ?? state.activeTaskId)
+          activeTaskId: terminal ? null : (taskId ?? state.activeTaskId),
+          pendingPermission: terminal ? null : state.pendingPermission
         }))
+        break
+      }
+
+      case 'permission_request': {
+        const parsedTier = PermissionTierSchema.safeParse(p.tier)
+        set({
+          pendingPermission: {
+            requestId: String(p.request_id ?? ''),
+            taskId: String(p.task_id ?? ''),
+            stepId: String(p.step_id ?? ''),
+            tool: String(p.tool ?? 'unknown'),
+            args:
+              p.args && typeof p.args === 'object' ? (p.args as Record<string, unknown>) : {},
+            tier: parsedTier.success ? parsedTier.data : 'write',
+            reason: String(p.reason ?? 'Confirm tool execution'),
+            allowForTaskSupported: Boolean(p.allow_for_task_supported),
+            timeoutSeconds: typeof p.timeout_seconds === 'number' ? p.timeout_seconds : 120
+          }
+        })
         break
       }
 
@@ -218,6 +252,7 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
         const status = typeof p.status === 'string' ? p.status : ''
         set((state) => ({
           activeTaskId: null,
+          pendingPermission: null,
           timeline:
             status === 'cancelled'
               ? state.timeline.map((step) =>
@@ -243,6 +278,8 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
       timeline: [],
       activeGoal: null,
       activeTaskId: null,
+      pendingPermission: null,
+      auditEntries: [],
       statusMessage: 'Ready',
       agentState: 'Idle'
     })

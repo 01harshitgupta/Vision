@@ -1,15 +1,18 @@
-"""Integration tests for FastAPI routes, orchestrator, cancellation, and WebSocket."""
+"""Integration tests for FastAPI routes, orchestrator, permissions, audit log, and WS."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import time
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from agent.schemas import OllamaStatus
+from agent.verifier import ActionVerifier
 from main import create_app
+from security.audit_log import AuditLog
 from services.app_launcher import AppInfo
 
 
@@ -64,8 +67,11 @@ def _wait_for_terminal(client: TestClient, task_id: str, timeout: float = 2.0) -
     raise AssertionError(f"Task {task_id} did not finish within {timeout}s")
 
 
-def test_health_and_tools_endpoints() -> None:
-    app = create_app(ollama_client=FakeOllama([], reachable=False))  # type: ignore[arg-type]
+def test_health_and_tools_endpoints(tmp_path: Path) -> None:
+    app = create_app(
+        ollama_client=FakeOllama([], reachable=False),  # type: ignore[arg-type]
+        audit_log=AuditLog(tmp_path / "audit.db"),
+    )
     with TestClient(app) as client:
         health = client.get("/health")
         assert health.status_code == 200
@@ -77,10 +83,20 @@ def test_health_and_tools_endpoints() -> None:
         tools = client.get("/tools")
         assert tools.status_code == 200
         names = {t["name"] for t in tools.json()}
-        assert names == {"echo", "launch_app"}
+        assert names == {
+            "echo",
+            "launch_app",
+            "focus_window",
+            "read_ui",
+            "screenshot",
+            "close_app",
+            "type_text",
+            "press_keys",
+            "click",
+        }
 
 
-def test_command_open_notepad_end_to_end_and_ws_events() -> None:
+def test_command_open_notepad_end_to_end_and_ws_events(tmp_path: Path) -> None:
     plan_json = json.dumps(
         {
             "goal": "Open Notepad",
@@ -96,9 +112,12 @@ def test_command_open_notepad_end_to_end_and_ws_events() -> None:
         }
     )
     launcher = FakeLauncher()
+    verifier = ActionVerifier(pid_check=lambda pid: pid == 9999)
     app = create_app(
         ollama_client=FakeOllama([plan_json]),  # type: ignore[arg-type]
         app_launcher=launcher,  # type: ignore[arg-type]
+        audit_log=AuditLog(tmp_path / "audit.db"),
+        verifier=verifier,
     )
 
     with TestClient(app) as client, client.websocket_connect("/ws") as ws:
@@ -125,10 +144,66 @@ def test_command_open_notepad_end_to_end_and_ws_events() -> None:
         expected = {"plan", "step_start", "step_result", "assistant_message", "task_complete"}
         assert expected <= seen_types
 
+        audit = client.get("/audit?limit=10")
+        assert audit.status_code == 200
+        actions = {row["action"] for row in audit.json()}
+        assert {"task_submitted", "launch_app"} <= actions
 
-def test_cancel_running_task() -> None:
+
+def test_write_tool_requires_permission_and_denial_stops_task(tmp_path: Path) -> None:
+    plan_json = json.dumps(
+        {
+            "goal": "Type text",
+            "steps": [
+                {
+                    "id": "step_1",
+                    "tool": "type_text",
+                    "args": {"text": "hello"},
+                    "expected_outcome": "Type hello",
+                    "requires_permission": True,
+                }
+            ],
+        }
+    )
+    app = create_app(
+        ollama_client=FakeOllama([plan_json]),  # type: ignore[arg-type]
+        audit_log=AuditLog(tmp_path / "audit.db"),
+    )
+
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ws.receive_json()  # initial status
+        resp = client.post("/commands", json={"instruction": "type hello"})
+        assert resp.status_code == 202
+        task_id = resp.json()["task_id"]
+
+        request_id = None
+        for _ in range(10):
+            ev = ws.receive_json()
+            if ev["type"] == "permission_request":
+                request_id = ev["payload"]["request_id"]
+                assert ev["payload"]["tool"] == "type_text"
+                assert ev["payload"]["tier"] == "write"
+                break
+        assert request_id is not None
+
+        decision = client.post(
+            f"/permissions/{request_id}/decision",
+            json={"approved": False, "allow_for_task": False},
+        )
+        assert decision.status_code == 200
+        assert decision.json()["resolved"] is True
+
+        task = _wait_for_terminal(client, task_id)
+        assert task["status"] == "failed"
+        assert task["steps"][0]["status"] == "skipped"
+
+
+def test_cancel_running_task(tmp_path: Path) -> None:
     slow_ollama = FakeOllama([json.dumps({"goal": "x", "steps": []})], delay=5.0)
-    app = create_app(ollama_client=slow_ollama)  # type: ignore[arg-type]
+    app = create_app(
+        ollama_client=slow_ollama,  # type: ignore[arg-type]
+        audit_log=AuditLog(tmp_path / "audit.db"),
+    )
 
     with TestClient(app) as client:
         resp = client.post("/commands", json={"instruction": "open notepad"})

@@ -2,14 +2,14 @@
 
 A local-first, privacy-preserving personal AI computer agent for Windows 10/11 (x64). Runs exclusively on free and open-source tools with strict user permissions, structured tool execution, and no paid APIs or cloud dependencies.
 
-> **Current Status:** Phase 1 — Foundation (implemented & tested; install Ollama for live NL planning)
+> **Current Status:** Phase 2 — Desktop Automation (implemented & tested; live Ollama connected)
 
 ## Architecture
 
 - **Desktop Shell:** Electron + React 18 + TypeScript (`electron-vite`, Tailwind CSS, Zustand, Zod)
 - **Backend:** Python 3.12 + FastAPI + WebSocket (`127.0.0.1:8765`)
 - **Local LLM:** Ollama (`http://127.0.0.1:11434`, default model `qwen2.5:3b-instruct`)
-- **Safety:** Structured Pydantic-validated plans, declarative tool registry, `shell=False` allowlisted app launcher, Emergency STOP cancel control
+- **Automation & Safety:** `pywinauto` (UIA), `pyautogui` (`FAILSAFE = True`), `Pillow`, `psutil`, tiered `PermissionManager` + blocking `ApprovalDialog`, post-action `ActionVerifier`, SQLite `AuditLog` with secret redaction, Emergency STOP
 
 ## Prerequisites (Windows 10/11 x64)
 

@@ -3,6 +3,8 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { StatusPill } from '@/components/StatusPill'
 import { ChatInput } from '@/components/ChatInput'
 import { EmergencyStopButton } from '@/components/EmergencyStopButton'
+import { ApprovalDialog } from '@/components/ApprovalDialog'
+import { AuditLogViewer } from '@/components/AuditLogViewer'
 import { useJarvisStore } from '@/stores/useJarvisStore'
 
 describe('JARVIS Phase 1 UI & Store', () => {
@@ -85,5 +87,61 @@ describe('JARVIS Phase 1 UI & Store', () => {
     expect(state.timeline[0].status).toBe('success')
     expect(state.messages[0].content).toBe('Opened notepad (PID 1234).')
     expect(state.activeTaskId).toBeNull()
+  })
+
+  it('renders ApprovalDialog and dispatches Approve/Allow/Deny decisions', () => {
+    const calls: Array<[boolean, boolean]> = []
+    render(
+      <ApprovalDialog
+        request={{
+          requestId: 'req-1',
+          taskId: 't-1',
+          stepId: 's-1',
+          tool: 'type_text',
+          args: { text: 'hello' },
+          tier: 'write',
+          reason: 'Type greeting into Notepad',
+          allowForTaskSupported: true,
+          timeoutSeconds: 120
+        }}
+        onDecide={(approved, allowForTask) => calls.push([approved, allowForTask])}
+      />
+    )
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Deny'))
+    fireEvent.click(screen.getByText('Allow for Task'))
+    fireEvent.click(screen.getByText('Approve Once'))
+    expect(calls).toEqual([
+      [false, false],
+      [true, true],
+      [true, false]
+    ])
+  })
+
+  it('renders AuditLogViewer entries from backend', () => {
+    render(
+      <AuditLogViewer
+        open={true}
+        entries={[
+          {
+            id: 1,
+            timestamp: '2026-12-24T00:00:00Z',
+            actor: 'agent',
+            action: 'launch_app',
+            target: 'step_1',
+            permission_tier: 'read',
+            result: 'success',
+            details: {}
+          }
+        ]}
+        onRefresh={() => undefined}
+        onClose={() => undefined}
+      />
+    )
+
+    expect(screen.getByLabelText('Audit log viewer')).toBeInTheDocument()
+    expect(screen.getByText('launch_app')).toBeInTheDocument()
+    expect(screen.getByText('success')).toBeInTheDocument()
   })
 })

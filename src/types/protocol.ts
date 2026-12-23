@@ -39,14 +39,55 @@ export const HealthResponseSchema = z.object({
 })
 export type HealthResponse = z.infer<typeof HealthResponseSchema>
 
+export const PermissionTierSchema = z.enum([
+  'read',
+  'write',
+  'destructive',
+  'network',
+  'terminal'
+])
+export type PermissionTier = z.infer<typeof PermissionTierSchema>
+
 export const ToolSpecSchema = z.object({
   name: z.string(),
   description: z.string(),
   parameters: z.record(z.unknown()),
-  permission_tier: z.enum(['read', 'write', 'destructive', 'network', 'terminal']),
+  permission_tier: PermissionTierSchema,
   timeout_seconds: z.number()
 })
 export type ToolSpec = z.infer<typeof ToolSpecSchema>
+
+export const PermissionDecisionResponseSchema = z.object({
+  request_id: z.string(),
+  resolved: z.boolean(),
+  approved: z.boolean()
+})
+export type PermissionDecisionResponse = z.infer<typeof PermissionDecisionResponseSchema>
+
+export const AuditLogEntrySchema = z.object({
+  id: z.number(),
+  timestamp: z.string(),
+  actor: z.string(),
+  action: z.string(),
+  target: z.string().nullable().optional(),
+  permission_tier: z.string().nullable().optional(),
+  approved_by_user: z.boolean().nullable().optional(),
+  result: z.string().nullable().optional(),
+  details: z.record(z.unknown()).default({})
+})
+export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>
+
+export interface PermissionRequestItem {
+  requestId: string
+  taskId: string
+  stepId: string
+  tool: string
+  args: Record<string, unknown>
+  tier: PermissionTier
+  reason: string
+  allowForTaskSupported: boolean
+  timeoutSeconds: number
+}
 
 export const CommandResponseSchema = z.object({
   task_id: z.string(),

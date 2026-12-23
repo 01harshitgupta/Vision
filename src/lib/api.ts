@@ -1,11 +1,15 @@
 import {
+  AuditLogEntrySchema,
   CancelResponseSchema,
   CommandResponseSchema,
   HealthResponseSchema,
+  PermissionDecisionResponseSchema,
   ToolSpecSchema,
+  type AuditLogEntry,
   type CancelResponse,
   type CommandResponse,
   type HealthResponse,
+  type PermissionDecisionResponse,
   type ToolSpec
 } from '@/types/protocol'
 import { z } from 'zod'
@@ -55,5 +59,28 @@ export class JarvisApiClient {
     })
     const data = await parseJsonOrThrow(res)
     return CancelResponseSchema.parse(data)
+  }
+
+  async submitPermissionDecision(
+    requestId: string,
+    approved: boolean,
+    allowForTask = false
+  ): Promise<PermissionDecisionResponse> {
+    const res = await fetch(
+      `${this.baseUrl}/permissions/${encodeURIComponent(requestId)}/decision`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved, allow_for_task: allowForTask })
+      }
+    )
+    const data = await parseJsonOrThrow(res)
+    return PermissionDecisionResponseSchema.parse(data)
+  }
+
+  async getAuditLog(limit = 50): Promise<AuditLogEntry[]> {
+    const res = await fetch(`${this.baseUrl}/audit?limit=${encodeURIComponent(String(limit))}`)
+    const data = await parseJsonOrThrow(res)
+    return z.array(AuditLogEntrySchema).parse(data)
   }
 }
