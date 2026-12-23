@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+backend/.venv/
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+
+# Node / Electron
+node_modules/
+out/
+release/
+coverage/
+*.log
+npm-debug.log*
+
+# Environment & local state
+.env
+.env.local
+*.db
+*.sqlite
+*.sqlite3
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Voice models & runtime artifacts
+resources/voices/*.onnx
+resources/voices/*.json
+tmp/

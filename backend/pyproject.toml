@@ -1,0 +1,18 @@
+[project]
+name = "jarvis-backend"
+version = "0.1.0"
+description = "JARVIS local-first Windows AI computer agent backend"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
