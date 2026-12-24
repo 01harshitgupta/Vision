@@ -3,6 +3,7 @@ import {
   CancelResponseSchema,
   CommandResponseSchema,
   HealthResponseSchema,
+  JarvisSettingsSchema,
   MemoryNoteSchema,
   PermissionDecisionResponseSchema,
   ToolSpecSchema,
@@ -14,6 +15,7 @@ import {
   type CancelResponse,
   type CommandResponse,
   type HealthResponse,
+  type JarvisSettings,
   type MemoryNote,
   type PermissionDecisionResponse,
   type ToolSpec,
@@ -52,11 +54,21 @@ export class JarvisApiClient {
     return z.array(ToolSpecSchema).parse(data)
   }
 
-  async submitCommand(instruction: string, mode: AgentMode = 'default'): Promise<CommandResponse> {
+  async submitCommand(
+    instruction: string,
+    mode: AgentMode = 'default',
+    conversationId?: string,
+    language = 'auto'
+  ): Promise<CommandResponse> {
     const res = await fetch(`${this.baseUrl}/commands`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instruction, mode })
+      body: JSON.stringify({
+        instruction,
+        mode,
+        conversation_id: conversationId ?? null,
+        language
+      })
     })
     const data = await parseJsonOrThrow(res)
     return CommandResponseSchema.parse(data)
@@ -109,11 +121,11 @@ export class JarvisApiClient {
     return TranscriptionResponseSchema.parse(data)
   }
 
-  async synthesizeSpeech(text: string): Promise<Blob> {
+  async synthesizeSpeech(text: string, language?: string): Promise<Blob> {
     const res = await fetch(`${this.baseUrl}/voice/speak`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text })
+      body: JSON.stringify(language ? { text, language } : { text })
     })
     if (!res.ok) {
       let detail = res.statusText
@@ -126,6 +138,29 @@ export class JarvisApiClient {
       throw new Error(detail || `HTTP ${res.status}`)
     }
     return res.blob()
+  }
+
+  async interruptVoice(lang = 'en'): Promise<{ cancelled: boolean; reply: string }> {
+    const res = await fetch(`${this.baseUrl}/voice/interrupt?lang=${encodeURIComponent(lang)}`, {
+      method: 'POST'
+    })
+    return (await parseJsonOrThrow(res)) as { cancelled: boolean; reply: string }
+  }
+
+  async getSettings(): Promise<JarvisSettings> {
+    const res = await fetch(`${this.baseUrl}/settings`)
+    const data = await parseJsonOrThrow(res)
+    return JarvisSettingsSchema.parse(data)
+  }
+
+  async updateSettings(patch: Partial<JarvisSettings>): Promise<JarvisSettings> {
+    const res = await fetch(`${this.baseUrl}/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    })
+    const data = await parseJsonOrThrow(res)
+    return JarvisSettingsSchema.parse(data)
   }
 
   async listMemoryNotes(): Promise<MemoryNote[]> {

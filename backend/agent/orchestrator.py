@@ -26,6 +26,7 @@ from memory.repository import MemoryRepository
 from security.audit_log import AuditLog
 from security.permissions import PermissionManager
 from tools.registry import ToolRegistry
+from voice.multilingual import resolve_reply_language
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +129,8 @@ class TaskOrchestrator:
         *,
         conversation_id: str | None = None,
         mode: str = "default",
+        user_language: str = "en",
+        response_language_pref: str = "auto",
     ) -> TaskRecord:
         cleaned = instruction.strip()
         if not cleaned:
@@ -149,11 +152,17 @@ class TaskOrchestrator:
                 action="task_submitted",
                 target=task_id,
                 result="accepted",
-                details={"instruction": cleaned[:500], "mode": mode},
+                details={"instruction": cleaned[:500], "mode": mode, "language": user_language},
             )
 
+            reply_lang = resolve_reply_language(user_language, response_language_pref)
             runner = asyncio.create_task(
-                self._run_task(task_id, conversation_id=conversation_id, mode=mode),
+                self._run_task(
+                    task_id,
+                    conversation_id=conversation_id,
+                    mode=mode,
+                    reply_language=reply_lang,
+                ),
                 name=f"jarvis-task-{task_id[:8]}",
             )
             self._runners[task_id] = runner
@@ -231,6 +240,7 @@ class TaskOrchestrator:
         *,
         conversation_id: str | None = None,
         mode: str = "default",
+        reply_language: str = "en",
         preplanned: TaskPlan | None = None,
     ) -> None:
         record = self._tasks[task_id]
@@ -255,6 +265,7 @@ class TaskOrchestrator:
                     mode=mode,
                     memory_notes=notes,
                     recent_messages=history,
+                    response_language=reply_language,
                 )
 
             record.goal = plan.goal
@@ -457,6 +468,7 @@ class TaskOrchestrator:
             record.status = TaskStatus.COMPLETED
             joined = " ".join(s for s in summaries if s).strip()
             record.summary = joined or f"Completed: {plan.goal}"
+            spoken = (plan.spoken_summary or "").strip() or record.summary
             record.completed_at = utc_now_iso()
             self._persist_task(record, conversation_id=conversation_id)
             if self.memory is not None and conversation_id:
@@ -468,6 +480,8 @@ class TaskOrchestrator:
                     payload={
                         "task_id": task_id,
                         "content": record.summary,
+                        "spoken_content": spoken,
+                        "language": reply_language,
                         "partial": False,
                     },
                 )

@@ -107,12 +107,15 @@ export const VoiceStatusSchema = z.object({
     engine: z.string(),
     available: z.boolean(),
     model: z.string().optional(),
-    loaded: z.boolean().optional()
+    loaded: z.boolean().optional(),
+    multilingual: z.boolean().optional()
   }),
   tts: z.object({
     engine: z.string(),
     available: z.boolean(),
-    piper_model: z.string().nullable().optional()
+    piper_model: z.string().nullable().optional(),
+    edge_tts_installed: z.boolean().optional(),
+    online_tts_enabled: z.boolean().optional()
   }),
   wakeword: z.object({
     enabled: z.boolean(),
@@ -124,11 +127,33 @@ export type VoiceStatus = z.infer<typeof VoiceStatusSchema>
 
 export const TranscriptionResponseSchema = z.object({
   text: z.string(),
+  normalized_text: z.string().optional(),
   language: z.string().nullable().optional(),
+  language_tag: z.string().default('en'),
+  script: z.string().default('latin'),
   duration_seconds: z.number(),
-  speech_detected: z.boolean()
+  speech_detected: z.boolean(),
+  is_interruption: z.boolean().default(false),
+  is_wake_word: z.boolean().default(false),
+  is_exit_phrase: z.boolean().default(false),
+  command_after_wake: z.string().nullable().optional()
 })
 export type TranscriptionResponse = z.infer<typeof TranscriptionResponseSchema>
+
+export const JarvisSettingsSchema = z.object({
+  stt_language_mode: z.enum(['auto', 'en', 'hi', 'hinglish']),
+  response_language: z.enum(['auto', 'hi', 'en']),
+  whisper_model: z.string(),
+  online_tts_enabled: z.boolean(),
+  wake_phrases: z.array(z.string()),
+  exit_phrases: z.array(z.string()),
+  conversation_timeout_seconds: z.number(),
+  continuous_mode_enabled: z.boolean(),
+  auto_speak: z.boolean()
+})
+export type JarvisSettings = z.infer<typeof JarvisSettingsSchema>
+
+export type VoiceMode = 'manual' | 'wake_word' | 'conversation'
 
 export const AgentModeSchema = z.enum(['default', 'developer', 'research'])
 export type AgentMode = z.infer<typeof AgentModeSchema>

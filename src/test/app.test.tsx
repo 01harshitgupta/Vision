@@ -7,6 +7,7 @@ import { ApprovalDialog } from '@/components/ApprovalDialog'
 import { AuditLogViewer } from '@/components/AuditLogViewer'
 import { VoiceButton } from '@/components/VoiceButton'
 import { MemoryPanel } from '@/components/MemoryPanel'
+import { SettingsPanel } from '@/components/SettingsPanel'
 import { encodePcm16Wav } from '@/lib/audio'
 import { useJarvisStore } from '@/stores/useJarvisStore'
 
@@ -225,5 +226,42 @@ describe('JARVIS Phase 1 UI & Store', () => {
 
     fireEvent.click(screen.getByLabelText('Run workflow Echo Test'))
     expect(ranId).toBe('w1')
+  })
+
+  it('renders SettingsPanel and saves language/privacy preferences', () => {
+    let saved: Record<string, unknown> | null = null
+    render(
+      <SettingsPanel
+        open={true}
+        settings={{
+          stt_language_mode: 'auto',
+          response_language: 'auto',
+          whisper_model: 'base',
+          online_tts_enabled: false,
+          wake_phrases: ['hey jarvis', 'jarvis suno'],
+          exit_phrases: ['goodbye jarvis'],
+          conversation_timeout_seconds: 45,
+          continuous_mode_enabled: true,
+          auto_speak: true
+        }}
+        onSave={(patch) => (saved = patch)}
+        onClose={() => undefined}
+      />
+    )
+
+    fireEvent.change(screen.getByLabelText('Speech recognition language'), {
+      target: { value: 'hinglish' }
+    })
+    fireEvent.change(screen.getByLabelText('Voice response language'), {
+      target: { value: 'hi' }
+    })
+    fireEvent.click(screen.getByLabelText('Enable optional online edge-tts'))
+    fireEvent.click(screen.getByText('Save Settings'))
+
+    expect(saved).toMatchObject({
+      stt_language_mode: 'hinglish',
+      response_language: 'hi',
+      online_tts_enabled: true
+    })
   })
 })

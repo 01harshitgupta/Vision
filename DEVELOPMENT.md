@@ -108,7 +108,32 @@
 - [x] Committed & pushed to `origin/main`
 
 ### Phase 6 — Hardening (`pending`)
-- [ ] Full test coverage & security testing
+- [ ] Automated test coverage (`pytest-cov` + `vitest --coverage`) & security regression suite
 - [ ] Startup & CPU performance optimization
 - [ ] Windows installer (`.exe`, NSIS) with bundled backend
 - [ ] Final documentation & CI workflow
+
+### Phase 7 — Multilingual Hindi, Hinglish & English Voice + Continuous Conversation (`completed` — live mic test checklist ready)
+- [x] Automatic language detection & careful normalization (`backend/voice/multilingual.py`): English, Devanagari Hindi, Romanized Hinglish (preserves app/tech names like `Chrome`, `YouTube`, `MrBeast`, `SearchX`)
+- [x] Multilingual pre-LLM interruption detector (`"stop"`, `"ruko"`, `"bas karo"`, `"cancel it"`, `"ye mat karo"`, `"ek minute"` + Devanagari) + `POST /voice/interrupt`
+- [x] Wake-word & exit phrases (`"Hey JARVIS"`, `"JARVIS suno"`, `"Goodbye JARVIS"`, `"JARVIS band ho jao"`, `"Stop listening"`)
+- [x] Upgraded `faster-whisper` STT (`auto` / `hinglish` / `hi` / `en`) with `MULTILINGUAL_INITIAL_PROMPT` biasing & dynamic `set_model()`
+- [x] TTS priority chain (`backend/voice/tts.py`): **Piper ONNX** (Hindi preferred when installed) → **optional opt-in `edge-tts`** (`online_tts_enabled=false` default, privacy toggle) → **Windows SAPI5** offline fallback
+- [x] `adjust_volume` tool (`backend/tools/system_control.py`, **`read` tier**, safe 0–100% Windows media keys via `ctypes`, zero shell) — **26 total tools**
+- [x] SQLite-persisted settings (`GET /settings`, `PUT /settings`, `backend/services/settings_service.py`)
+- [x] Multilingual planner prompt with Hindi/Hinglish examples, contextual follow-up `conversation_id`, and `spoken_summary` language-aware replies
+- [x] Frontend `ContinuousVoiceLoop` (`src/lib/audio.ts`, local RMS VAD gating, never sends idle audio to LLM), Wake-Word / Live Conversation toggle, `SettingsPanel`, persistent `conversationId`, self-echo pause during TTS, independent Emergency STOP
+
+#### Phase 7 Verification Checklist
+- [x] `ruff check .` passes — All checks passed
+- [x] `pytest` passes — 43/43 passed (0 warnings)
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes — 10/10 passed (`vitest`)
+- [x] `npm run build` succeeds
+- [x] Optional `edge-tts==7.4.2` installed cleanly and verified off by default (`online_tts_enabled=false` → `sapi5`; opt-in `true` → `edge-tts`)
+- [x] Live Ollama Hinglish planning verified with `qwen2.5:3b-instruct`:
+  - `"Chrome kholo"` → `launch_app({'app_name': 'chrome'})`
+  - `"Volume thoda kam karo"` → `adjust_volume({'action': 'down', 'amount': 10})` (`read` tier)
+- [x] Committed & pushed to `origin/main`
+- [ ] Real Windows microphone recording check (manual — non-interactive agent shell cannot record physical mic): test `"Hey JARVIS"`, `"Chrome kholo"`, `"Volume thoda kam karo"`, `"Ruko"`, `"Goodbye JARVIS"` and evaluate `base` vs `small` Whisper accuracy on your voice/accent
+- [ ] Optional Hindi Piper ONNX voice: drop free `.onnx` + `.onnx.json` model (e.g. `hi_IN-priyamvada-medium`) into `resources/voices/` to enable natural offline Hindi TTS

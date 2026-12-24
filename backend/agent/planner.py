@@ -66,6 +66,7 @@ class Planner:
         mode: str = "default",
         memory_notes: list[dict] | None = None,
         recent_messages: list[dict] | None = None,
+        response_language: str = "en",
     ) -> tuple[TaskPlan, str]:
         """Return (validated TaskPlan, active model name)."""
         status = await self.ollama.check_status()
@@ -86,6 +87,7 @@ class Planner:
             mode=mode,
             memory_notes=memory_notes,
             recent_messages=recent_messages,
+            response_language=response_language,
         )
         user_prompt = f"User instruction: {instruction.strip()}"
         last_error: str | None = None

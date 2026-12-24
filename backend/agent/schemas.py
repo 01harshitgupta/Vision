@@ -61,6 +61,7 @@ class TaskPlan(BaseModel):
     goal: str = Field(..., min_length=1)
     steps: list[PlanStep] = Field(default_factory=list)
     clarifying_question: str | None = None
+    spoken_summary: str | None = None
 
 
 class ToolSpec(BaseModel):
@@ -109,6 +110,7 @@ class CommandRequest(BaseModel):
     instruction: str = Field(..., min_length=1, max_length=4000)
     conversation_id: str | None = None
     mode: str = Field(default="default", pattern="^(default|developer|research)$")
+    language: str = Field(default="auto", pattern="^(auto|en|hi|hinglish)$")
 
 
 class CommandResponse(BaseModel):
@@ -165,13 +167,21 @@ class AuditLogEntry(BaseModel):
 
 class SpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
+    language: str | None = Field(default=None, pattern="^(en|hi|hinglish)$")
 
 
 class TranscriptionResponse(BaseModel):
     text: str
+    normalized_text: str = ""
     language: str | None = None
+    language_tag: str = "en"
+    script: str = "latin"
     duration_seconds: float
     speech_detected: bool
+    is_interruption: bool = False
+    is_wake_word: bool = False
+    is_exit_phrase: bool = False
+    command_after_wake: str | None = None
 
 
 class VoiceStatusResponse(BaseModel):

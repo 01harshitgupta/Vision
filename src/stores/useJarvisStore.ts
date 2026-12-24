@@ -7,10 +7,12 @@ import {
   type AuditLogEntry,
   type ChatEntry,
   type HealthResponse,
+  type JarvisSettings,
   type MemoryNote,
   type PermissionRequestItem,
   type TimelineStep,
   type ToolSpec,
+  type VoiceMode,
   type VoiceStatus,
   type WorkflowItem,
   type WSEvent
@@ -19,8 +21,11 @@ import {
 interface JarvisStore {
   backendConnected: boolean
   wsConnected: boolean
+  conversationId: string
   agentState: AgentState
   agentMode: AgentMode
+  voiceMode: VoiceMode
+  lastLanguage: string
   statusMessage: string
   activeTaskId: string | null
   activeGoal: string | null
@@ -37,15 +42,20 @@ interface JarvisStore {
   memoryOpen: boolean
   memoryNotes: MemoryNote[]
   workflows: WorkflowItem[]
+  settingsOpen: boolean
+  settings: JarvisSettings | null
   voiceStatus: VoiceStatus | null
   autoSpeak: boolean
   isListening: boolean
   isTranscribing: boolean
   isSpeaking: boolean
+  lastSpokenText: string | null
 
   setBackendConnected: (connected: boolean) => void
   setWsConnected: (connected: boolean) => void
   setAgentMode: (mode: AgentMode) => void
+  setVoiceMode: (mode: VoiceMode) => void
+  setLastLanguage: (lang: string) => void
   setHealth: (health: HealthResponse | null) => void
   setTools: (tools: ToolSpec[]) => void
   setSubmitting: (submitting: boolean) => void
@@ -57,12 +67,15 @@ interface JarvisStore {
   setMemoryOpen: (open: boolean) => void
   setMemoryNotes: (notes: MemoryNote[]) => void
   setWorkflows: (workflows: WorkflowItem[]) => void
+  setSettingsOpen: (open: boolean) => void
+  setSettings: (settings: JarvisSettings | null) => void
   setVoiceStatus: (status: VoiceStatus | null) => void
   setAutoSpeak: (enabled: boolean) => void
   setListening: (listening: boolean) => void
   setTranscribing: (transcribing: boolean) => void
   setSpeaking: (speaking: boolean) => void
   addUserMessage: (content: string) => void
+  addAssistantMessage: (content: string, spoken?: string) => void
   addErrorMessage: (content: string, taskId?: string) => void
   handleWSEvent: (event: WSEvent) => void
   reset: () => void
@@ -77,8 +90,11 @@ function makeId(): string {
 export const useJarvisStore = create<JarvisStore>((set) => ({
   backendConnected: false,
   wsConnected: false,
+  conversationId: makeId(),
   agentState: 'Idle',
   agentMode: 'default',
+  voiceMode: 'manual',
+  lastLanguage: 'en',
   statusMessage: 'Ready',
   activeTaskId: null,
   activeGoal: null,
@@ -95,15 +111,20 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   memoryOpen: false,
   memoryNotes: [],
   workflows: [],
+  settingsOpen: false,
+  settings: null,
   voiceStatus: null,
   autoSpeak: true,
   isListening: false,
   isTranscribing: false,
   isSpeaking: false,
+  lastSpokenText: null,
 
   setBackendConnected: (connected) => set({ backendConnected: connected }),
   setWsConnected: (connected) => set({ wsConnected: connected }),
   setAgentMode: (agentMode) => set({ agentMode }),
+  setVoiceMode: (voiceMode) => set({ voiceMode }),
+  setLastLanguage: (lastLanguage) => set({ lastLanguage }),
   setHealth: (health) =>
     set((state) => ({
       health,
@@ -121,6 +142,12 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   setMemoryOpen: (memoryOpen) => set({ memoryOpen }),
   setMemoryNotes: (memoryNotes) => set({ memoryNotes }),
   setWorkflows: (workflows) => set({ workflows }),
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettings: (settings) =>
+    set((state) => ({
+      settings,
+      autoSpeak: settings ? settings.auto_speak : state.autoSpeak
+    })),
   setVoiceStatus: (voiceStatus) => set({ voiceStatus }),
   setAutoSpeak: (autoSpeak) => set({ autoSpeak }),
   setListening: (isListening) =>
@@ -148,6 +175,20 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
       ],
       timeline: [],
       activeGoal: null
+    })),
+
+  addAssistantMessage: (content, spoken) =>
+    set((state) => ({
+      lastSpokenText: spoken ?? content,
+      messages: [
+        ...state.messages,
+        {
+          id: makeId(),
+          role: 'assistant',
+          content,
+          timestamp: new Date().toISOString()
+        }
+      ]
     })),
 
   addErrorMessage: (content, taskId) =>
@@ -263,8 +304,12 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
 
       case 'assistant_message': {
         const content = typeof p.content === 'string' ? p.content : ''
+        const spoken = typeof p.spoken_content === 'string' ? p.spoken_content : content
+        const lang = typeof p.language === 'string' ? p.language : null
         if (!content) break
         set((state) => ({
+          lastSpokenText: spoken,
+          lastLanguage: lang ?? state.lastLanguage,
           messages: [
             ...state.messages,
             {

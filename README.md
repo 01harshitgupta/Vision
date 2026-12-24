@@ -2,16 +2,17 @@
 
 A local-first, privacy-preserving personal AI computer agent for Windows 10/11 (x64). Runs exclusively on free and open-source tools with strict user permissions, structured tool execution, and no paid APIs or cloud dependencies.
 
-> **Current Status:** Phase 5 — Memory & Advanced Agent (Phases 1–5 implemented, tested, and pushed; Phase 6 packaging/hardening next)
+> **Current Status:** Phase 7 — Multilingual Hindi/Hinglish/English Voice & Continuous Conversation (Phases 1–5 + Phase 7 implemented, tested, and pushed; Phase 6 packaging/hardening next)
 
 ## Architecture
 
 - **Desktop Shell:** Electron + React 18 + TypeScript (`electron-vite`, Tailwind CSS, Zustand, Zod)
-- **Backend:** Python 3.12 + FastAPI + WebSocket (`127.0.0.1:8765`, **25 schema-validated tools**)
-- **Local LLM:** Ollama (`http://127.0.0.1:11434`, default model `qwen2.5:3b-instruct`, modes: `default` / `developer` / `research`)
-- **Voice (offline, CPU-friendly):** `faster-whisper` (`int8` lazy-loaded STT), pure-NumPy RMS VAD, `piper-tts` ONNX TTS (auto-falls back to Windows offline SAPI5 when no `.onnx` voice is in `resources/voices/`), optional wakeword stub (`WAKEWORD_ENABLED=false`)
-- **Automation, Files & Browser:** `pywinauto` (UIA), `pyautogui` (`FAILSAFE = True`), `Pillow`, `psutil`, `PathGuard`, `pypdf`, `send2trash` (Recycle Bin), Playwright Chromium (`http`/`https` only, no CAPTCHA/auth bypass)
-- **Memory & Safety:** SQLite with numbered SQL migrations (`conversations`, `messages`, `tasks`, `task_steps`, `preferences`, `workflows`, `memory_notes`, `audit_log`), allowlisted `CommandAllowlist` (`shell=False`), tiered `PermissionManager` + blocking `ApprovalDialog`, post-action `ActionVerifier`, Emergency STOP
+- **Backend:** Python 3.12 + FastAPI + WebSocket (`127.0.0.1:8765`, **26 schema-validated tools**)
+- **Local LLM:** Ollama (`http://127.0.0.1:11434`, default model `qwen2.5:3b-instruct`, modes: `default` / `developer` / `research`, native English/Hindi/Hinglish understanding & spoken replies)
+- **Multilingual Voice:** `faster-whisper` (`base` multilingual CPU `int8` with Hinglish vocab biasing; configurable to `small`), pure-NumPy RMS VAD, **Hands-Free Wake-Word & Continuous Conversation Mode** (`"Hey JARVIS"` / `"JARVIS suno"` → follow-ups without clicking Send → `"Goodbye JARVIS"` / inactivity timeout), pre-LLM Hindi/English/Hinglish interruptions (`"Stop"`, `"Ruko"`, `"Bas karo"`, `"Ye mat karo"`).
+- **TTS Priority Chain:** **1. Piper ONNX** (preferred offline Hindi/English voice in `resources/voices/`) → **2. Optional `edge-tts`** (explicit opt-in privacy toggle in Settings for natural Hindi/Hinglish neural voice, off by default) → **3. Windows SAPI5** (reliable 100% offline fallback).
+- **Automation, Files & Browser:** `pywinauto` (UIA), `pyautogui` (`FAILSAFE = True`), `adjust_volume` (`read` tier, safe 0–100%), `Pillow`, `psutil`, `PathGuard`, `pypdf`, `send2trash` (Recycle Bin), Playwright Chromium (`http`/`https` only, no CAPTCHA/auth bypass)
+- **Memory & Safety:** SQLite with numbered SQL migrations (`conversations`, `messages`, `tasks`, `task_steps`, `preferences`, `workflows`, `memory_notes`, `audit_log`), SQLite-persisted `/settings`, allowlisted `CommandAllowlist` (`shell=False`), tiered `PermissionManager` + blocking `ApprovalDialog`, post-action `ActionVerifier`, Emergency STOP
 
 > **Optional browser binary (for live Playwright browsing):**
 > ```powershell

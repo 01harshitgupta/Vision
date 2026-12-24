@@ -109,6 +109,7 @@ def test_health_and_tools_endpoints(tmp_path: Path) -> None:
             "recall",
             "run_terminal",
             "run_tests",
+            "adjust_volume",
         }
 
 

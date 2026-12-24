@@ -1,4 +1,4 @@
-"""Local offline Text-to-Speech: Piper ONNX primary, Windows SAPI5 offline fallback."""
+"""Multilingual TTS priority chain: Piper ONNX -> optional edge-tts -> Windows SAPI5."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import io
 import logging
+import re
 import sys
 import tempfile
 import threading
@@ -14,13 +15,20 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+
 
 class TextToSpeechError(Exception):
-    """Raised when no offline TTS engine is available or synthesis fails."""
+    """Raised when no TTS engine is available or synthesis fails."""
 
 
 class TextToSpeech:
-    """Synthesizes speech offline to WAV bytes using Piper ONNX or Windows SAPI5."""
+    """
+    Synthesis priority:
+    1. Piper ONNX (free offline voice in resources/voices/, Hindi preferred when applicable)
+    2. edge-tts (optional online neural Hindi/English voice ONLY when explicitly enabled)
+    3. Windows SAPI5 (reliable 100% offline fallback)
+    """
 
     def __init__(self, voices_dir: str | Path) -> None:
         self.voices_dir = Path(voices_dir)
@@ -28,14 +36,29 @@ class TextToSpeech:
         self._piper_model_path: Path | None = None
         self._lock = threading.Lock()
 
-    def _find_piper_model(self) -> Path | None:
+    def _list_piper_models(self) -> list[Path]:
         if not self.voices_dir.exists():
-            return None
+            return []
+        models: list[Path] = []
         for onnx_file in sorted(self.voices_dir.glob("*.onnx")):
-            config_file = Path(f"{onnx_file}.json")
-            if config_file.is_file():
-                return onnx_file
-        return None
+            if Path(f"{onnx_file}.json").is_file():
+                models.append(onnx_file)
+        return models
+
+    def _find_piper_model(self, language: str = "en") -> Path | None:
+        models = self._list_piper_models()
+        if not models:
+            return None
+        if language in ("hi", "hinglish"):
+            for m in models:
+                lower = m.name.lower()
+                if lower.startswith("hi_") or lower.startswith("hi-") or "hindi" in lower:
+                    return m
+        for m in models:
+            lower = m.name.lower()
+            if lower.startswith("en_") or lower.startswith("en-"):
+                return m
+        return models[0]
 
     @staticmethod
     def _piper_package_available() -> bool:
@@ -45,25 +68,34 @@ class TextToSpeech:
         )
 
     @staticmethod
+    def _edge_tts_available() -> bool:
+        return importlib.util.find_spec("edge_tts") is not None
+
+    @staticmethod
     def _sapi5_available() -> bool:
         return sys.platform == "win32" and importlib.util.find_spec("win32com.client") is not None
 
-    def active_engine(self) -> str:
-        if self._piper_package_available() and self._find_piper_model() is not None:
+    def active_engine(self, *, online_tts_enabled: bool = False, language: str = "en") -> str:
+        if self._piper_package_available() and self._find_piper_model(language) is not None:
             return "piper"
+        if online_tts_enabled and self._edge_tts_available():
+            return "edge-tts"
         if self._sapi5_available():
             return "sapi5"
         return "unavailable"
 
-    def status(self) -> dict[str, object]:
-        model = self._find_piper_model()
-        engine = self.active_engine()
+    def status(self, *, online_tts_enabled: bool = False) -> dict[str, object]:
+        model = self._find_piper_model("hi")
+        engine = self.active_engine(online_tts_enabled=online_tts_enabled, language="hi")
         return {
             "engine": engine,
             "available": engine != "unavailable",
             "voices_dir": str(self.voices_dir),
             "piper_installed": self._piper_package_available(),
             "piper_model": model.name if model else None,
+            "piper_models": [m.name for m in self._list_piper_models()],
+            "edge_tts_installed": self._edge_tts_available(),
+            "online_tts_enabled": online_tts_enabled,
             "sapi5_available": self._sapi5_available(),
         }
 
@@ -89,6 +121,29 @@ class TextToSpeech:
         return buf.getvalue()
 
     @staticmethod
+    async def _synthesize_edge_tts(text: str, language: str) -> bytes:
+        import edge_tts
+
+        if language == "hi" or _DEVANAGARI_RE.search(text):
+            voice = "hi-IN-SwaraNeural"
+        elif language == "hinglish":
+            voice = "en-IN-NeerjaNeural"
+        else:
+            voice = "en-IN-NeerjaNeural"
+
+        communicate = edge_tts.Communicate(text, voice=voice)
+        audio_chunks: list[bytes] = []
+        async for chunk in communicate.stream():
+            if chunk.get("type") == "audio":
+                data = chunk.get("data")
+                if isinstance(data, bytes):
+                    audio_chunks.append(data)
+        audio = b"".join(audio_chunks)
+        if not audio:
+            raise TextToSpeechError("edge-tts returned empty audio stream.")
+        return audio
+
+    @staticmethod
     def _synthesize_sapi5(text: str) -> bytes:
         import pythoncom
         import win32com.client
@@ -100,8 +155,7 @@ class TextToSpeech:
                 tmp_path = Path(tmp.name)
 
             stream = win32com.client.Dispatch("SAPI.SpFileStream")
-            # SSFMCreateForWrite = 3
-            stream.Open(str(tmp_path), 3)
+            stream.Open(str(tmp_path), 3)  # SSFMCreateForWrite
             speaker = win32com.client.Dispatch("SAPI.SpVoice")
             speaker.AudioOutputStream = stream
             speaker.Speak(text)
@@ -116,34 +170,58 @@ class TextToSpeech:
                 tmp_path.unlink(missing_ok=True)
             pythoncom.CoUninitialize()
 
-    def _synthesize_sync(self, text: str) -> tuple[bytes, str]:
+    async def synthesize_audio(
+        self,
+        text: str,
+        *,
+        language: str = "en",
+        online_tts_enabled: bool = False,
+    ) -> tuple[bytes, str, str]:
+        """Return (audio_bytes, media_type, engine_name)."""
         cleaned = text.strip()
         if not cleaned:
             raise ValueError("Text to synthesize must not be empty.")
 
-        engine = self.active_engine()
-        if engine == "piper":
-            model_path = self._find_piper_model()
-            if model_path is None:
-                raise TextToSpeechError("Piper voice model disappeared.")
-            try:
-                return self._synthesize_piper(cleaned, model_path), "piper"
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Piper synthesis failed, checking SAPI5 fallback: %s", exc)
-                if self._sapi5_available():
-                    return self._synthesize_sapi5(cleaned), "sapi5"
-                raise TextToSpeechError(f"Piper synthesis failed: {exc}") from exc
+        # 1. Preferred: Piper offline ONNX voice
+        if self._piper_package_available():
+            model_path = self._find_piper_model(language)
+            if model_path is not None:
+                try:
+                    wav = await asyncio.to_thread(self._synthesize_piper, cleaned, model_path)
+                    return wav, "audio/wav", "piper"
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Piper failed, trying next TTS engine: %s", exc)
 
-        if engine == "sapi5":
+        # 2. Optional opt-in: edge-tts neural voices (requires internet)
+        if online_tts_enabled and self._edge_tts_available():
             try:
-                return self._synthesize_sapi5(cleaned), "sapi5"
+                mp3 = await asyncio.wait_for(
+                    self._synthesize_edge_tts(cleaned, language), timeout=15.0
+                )
+                return mp3, "audio/mpeg", "edge-tts"
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("edge-tts failed, falling back to offline SAPI5: %s", exc)
+
+        # 3. Reliable offline fallback: Windows SAPI5
+        if self._sapi5_available():
+            # Avoid silently skipping pure Devanagari text on English-only SAPI5
+            speak_text = cleaned
+            if _DEVANAGARI_RE.search(cleaned) and not re.search(r"[a-zA-Z]", cleaned):
+                speak_text = "Task updated."
+            try:
+                wav = await asyncio.to_thread(self._synthesize_sapi5, speak_text)
+                return wav, "audio/wav", "sapi5"
             except Exception as exc:  # noqa: BLE001
                 raise TextToSpeechError(f"Windows SAPI5 synthesis failed: {exc}") from exc
 
         raise TextToSpeechError(
-            "No offline TTS engine available. Place a Piper .onnx + .onnx.json voice model "
-            f"in {self.voices_dir} or run on Windows with pywin32."
+            "No TTS engine available. Install a Piper .onnx voice in "
+            f"{self.voices_dir}, enable optional edge-tts, or run on Windows."
         )
 
     async def synthesize_wav(self, text: str) -> tuple[bytes, str]:
-        return await asyncio.to_thread(self._synthesize_sync, text)
+        """Backwards-compatible WAV helper (offline priority)."""
+        data, _mime, engine = await self.synthesize_audio(
+            text, language="en", online_tts_enabled=False
+        )
+        return data, engine

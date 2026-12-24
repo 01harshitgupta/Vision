@@ -168,3 +168,141 @@ export class SpeechPlayer {
     }
   }
 }
+
+export interface ContinuousVoiceOptions {
+  rmsThreshold?: number
+  silenceMs?: number
+  minUtteranceMs?: number
+  onUtterance: (wavBlob: Blob) => void
+  onError?: (err: Error) => void
+}
+
+/**
+ * Lightweight local RMS-gated utterance detector for Wake-Word and Continuous modes.
+ * Never sends idle silence audio to the backend or LLM.
+ */
+export class ContinuousVoiceLoop {
+  private stream: MediaStream | null = null
+  private context: AudioContext | null = null
+  private processor: ScriptProcessorNode | null = null
+  private buffer: Float32Array[] = []
+  private speaking = false
+  private silenceStart = 0
+  private speechStart = 0
+  private paused = false
+  private running = false
+  private inputSampleRate = 48000
+
+  private readonly rmsThreshold: number
+  private readonly silenceMs: number
+  private readonly minUtteranceMs: number
+  private readonly onUtterance: (wavBlob: Blob) => void
+  private readonly onError?: (err: Error) => void
+
+  constructor(opts: ContinuousVoiceOptions) {
+    this.rmsThreshold = opts.rmsThreshold ?? 0.022
+    this.silenceMs = opts.silenceMs ?? 1100
+    this.minUtteranceMs = opts.minUtteranceMs ?? 300
+    this.onUtterance = opts.onUtterance
+    this.onError = opts.onError
+  }
+
+  get active(): boolean {
+    return this.running
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused
+    if (paused) {
+      this.speaking = false
+      this.buffer = []
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone capture is not available in this environment.')
+    }
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      this.context = new AudioContext()
+      this.inputSampleRate = this.context.sampleRate
+      const source = this.context.createMediaStreamSource(this.stream)
+      this.processor = this.context.createScriptProcessor(4096, 1, 1)
+      this.running = true
+
+      this.processor.onaudioprocess = (event) => {
+        if (!this.running || this.paused) return
+        const chunk = new Float32Array(event.inputBuffer.getChannelData(0))
+        let sumSq = 0
+        for (let i = 0; i < chunk.length; i++) sumSq += chunk[i] * chunk[i]
+        const rms = Math.sqrt(sumSq / chunk.length)
+        const now = Date.now()
+
+        if (rms >= this.rmsThreshold) {
+          if (!this.speaking) {
+            this.speaking = true
+            this.speechStart = now
+            this.buffer = []
+          }
+          this.silenceStart = 0
+          this.buffer.push(chunk)
+        } else if (this.speaking) {
+          this.buffer.push(chunk)
+          if (this.silenceStart === 0) {
+            this.silenceStart = now
+          } else if (now - this.silenceStart >= this.silenceMs) {
+            const durationMs = now - this.speechStart
+            const chunks = this.buffer
+            this.buffer = []
+            this.speaking = false
+            this.silenceStart = 0
+            if (durationMs >= this.minUtteranceMs) {
+              this.emitUtterance(chunks)
+            }
+          }
+        }
+      }
+
+      source.connect(this.processor)
+      this.processor.connect(this.context.destination)
+    } catch (err) {
+      await this.stop()
+      const error = err instanceof Error ? err : new Error(String(err))
+      this.onError?.(error)
+      throw error
+    }
+  }
+
+  private emitUtterance(chunks: Float32Array[]): void {
+    const total = chunks.reduce((acc, c) => acc + c.length, 0)
+    const merged = new Float32Array(total)
+    let offset = 0
+    for (const c of chunks) {
+      merged.set(c, offset)
+      offset += c.length
+    }
+    const downsampled = downsampleBuffer(merged, this.inputSampleRate, TARGET_SAMPLE_RATE)
+    this.onUtterance(encodePcm16Wav(downsampled, TARGET_SAMPLE_RATE))
+  }
+
+  async stop(): Promise<void> {
+    this.running = false
+    this.speaking = false
+    this.buffer = []
+    if (this.processor) {
+      this.processor.disconnect()
+      this.processor.onaudioprocess = null
+      this.processor = null
+    }
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) track.stop()
+      this.stream = null
+    }
+    if (this.context) {
+      await this.context.close()
+      this.context = null
+    }
+  }
+}

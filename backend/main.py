@@ -16,6 +16,7 @@ from agent.verifier import ActionVerifier
 from api.routes_commands import router as commands_router
 from api.routes_memory import router as memory_router
 from api.routes_security import router as security_router
+from api.routes_settings import router as settings_router
 from api.routes_tasks import router as tasks_router
 from api.routes_voice import router as voice_router
 from api.ws import WebSocketManager
@@ -30,6 +31,7 @@ from security.permissions import PermissionManager
 from services.app_launcher import AppLauncher
 from services.health import HealthService
 from services.ollama_client import OllamaClient
+from services.settings_service import SettingsService
 from tools.app_control import build_launch_app_tool
 from tools.browser import BrowserSession, build_browser_tools
 from tools.document import build_create_document_tool, build_read_file_tool
@@ -45,6 +47,7 @@ from tools.keyboard_mouse import build_click_tool, build_press_keys_tool, build_
 from tools.memory_tool import build_memory_tools
 from tools.registry import ToolRegistry
 from tools.screenshot import build_screenshot_tool
+from tools.system_control import build_adjust_volume_tool
 from tools.terminal import build_terminal_tools
 from tools.ui_automation import (
     build_close_app_tool,
@@ -108,11 +111,15 @@ def create_app(
     db_audit = audit_log or AuditLog(cfg.db_path)
     db = Database(db_audit.db_path)
     memory_repo = MemoryRepository(db)
+    settings_service = SettingsService(memory_repo, default_whisper_model=cfg.whisper_model)
     allowlist = CommandAllowlist()
     for tool in build_memory_tools(memory_repo, timeout_seconds=10.0):
         registry.register(tool)
     for tool in build_terminal_tools(allowlist, guard, timeout_seconds=60.0):
         registry.register(tool)
+
+    # Phase 7 safe system controls (adjust_volume = read tier, 0-100% bounded)
+    registry.register(build_adjust_volume_tool(timeout_seconds=10.0))
 
     permissions = PermissionManager(
         emit_event=ws_manager.broadcast,
@@ -158,6 +165,7 @@ def create_app(
     app.state.ollama = ollama
     app.state.audit_log = db_audit
     app.state.memory = memory_repo
+    app.state.settings_service = settings_service
     app.state.permissions = permissions
     app.state.orchestrator = orchestrator
     app.state.health_service = health_service
@@ -187,6 +195,7 @@ def create_app(
     app.include_router(commands_router)
     app.include_router(tasks_router)
     app.include_router(memory_router)
+    app.include_router(settings_router)
     app.include_router(security_router)
     app.include_router(voice_router)
     app.include_router(ws_router)

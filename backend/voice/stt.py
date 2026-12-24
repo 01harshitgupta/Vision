@@ -1,4 +1,4 @@
-"""Local CPU int8 Speech-to-Text via faster-whisper (lazy-loaded with idle unload)."""
+"""Multilingual CPU int8 Speech-to-Text via faster-whisper (lazy-loaded + Hinglish biasing)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from voice.multilingual import (
+    MULTILINGUAL_INITIAL_PROMPT,
+    analyze_transcript,
+)
 from voice.vad import EnergyVAD, decode_wav_pcm16
 
 logger = logging.getLogger(__name__)
@@ -19,9 +23,16 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class TranscriptionResult:
     text: str
+    normalized_text: str
     language: str | None
+    language_tag: str
+    script: str
     duration_seconds: float
     speech_detected: bool
+    is_interruption: bool = False
+    is_wake_word: bool = False
+    is_exit_phrase: bool = False
+    command_after_wake: str | None = None
 
 
 class SpeechToTextError(Exception):
@@ -29,7 +40,7 @@ class SpeechToTextError(Exception):
 
 
 class SpeechToText:
-    """Lazy-loading wrapper around faster-whisper (CPU, int8)."""
+    """Lazy-loading multilingual wrapper around faster-whisper (CPU, int8)."""
 
     def __init__(
         self,
@@ -52,6 +63,15 @@ class SpeechToText:
     def is_loaded(self) -> bool:
         return self._model is not None
 
+    def set_model(self, model_name: str) -> None:
+        cleaned = model_name.strip()
+        if not cleaned or cleaned == self.model_name:
+            return
+        with self._lock:
+            self.model_name = cleaned
+            self._model = None
+        logger.info("Switched Whisper model config to '%s' (lazy load on next use).", cleaned)
+
     def status(self) -> dict[str, object]:
         return {
             "engine": "faster-whisper" if self.package_available() else "unavailable",
@@ -60,6 +80,7 @@ class SpeechToText:
             "loaded": self.is_loaded,
             "compute_type": "int8",
             "device": "cpu",
+            "multilingual": not self.model_name.endswith(".en"),
         }
 
     def unload(self) -> None:
@@ -116,13 +137,23 @@ class SpeechToText:
         x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
         return np.interp(x_new, x_old, samples).astype(np.float32)
 
-    def _transcribe_sync(self, wav_bytes: bytes) -> TranscriptionResult:
+    def _transcribe_sync(
+        self,
+        wav_bytes: bytes,
+        *,
+        language_mode: str = "auto",
+        wake_phrases: list[str] | None = None,
+        exit_phrases: list[str] | None = None,
+    ) -> TranscriptionResult:
         samples, sample_rate = decode_wav_pcm16(wav_bytes)
         vad_result = self.vad.analyze_and_trim(samples, sample_rate)
         if not vad_result.speech_detected:
             return TranscriptionResult(
                 text="",
+                normalized_text="",
                 language=None,
+                language_tag="en",
+                script="latin",
                 duration_seconds=vad_result.duration_seconds,
                 speech_detected=False,
             )
@@ -130,20 +161,74 @@ class SpeechToText:
         audio_16k = self._resample_to_16k(vad_result.samples, vad_result.sample_rate)
         model = self._ensure_model()
 
+        # Respect explicit language override; auto/hinglish keep auto-detect + Hinglish vocab bias
+        forced_lang: str | None = None
+        if language_mode == "en":
+            forced_lang = "en"
+        elif language_mode == "hi":
+            forced_lang = "hi"
+
+        initial_prompt = (
+            MULTILINGUAL_INITIAL_PROMPT if language_mode in ("auto", "hinglish", "hi") else None
+        )
+
         try:
-            segments, info = model.transcribe(audio_16k, beam_size=1, vad_filter=False)
-            text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
-            language = getattr(info, "language", None)
+            segments, info = model.transcribe(
+                audio_16k,
+                language=forced_lang,
+                initial_prompt=initial_prompt,
+                beam_size=1,
+                vad_filter=False,
+            )
+            raw_text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+            whisper_lang = getattr(info, "language", None)
         except Exception as exc:  # noqa: BLE001
             raise SpeechToTextError(f"Transcription failed: {exc}") from exc
 
         self._last_used = time.monotonic()
+        if not raw_text:
+            return TranscriptionResult(
+                text="",
+                normalized_text="",
+                language=whisper_lang,
+                language_tag="en",
+                script="latin",
+                duration_seconds=vad_result.duration_seconds,
+                speech_detected=False,
+            )
+
+        analysis = analyze_transcript(
+            raw_text,
+            whisper_language=whisper_lang,
+            wake_phrases=wake_phrases,
+            exit_phrases=exit_phrases,
+        )
         return TranscriptionResult(
-            text=text,
-            language=language,
+            text=analysis.normalized_text or raw_text,
+            normalized_text=analysis.normalized_text,
+            language=whisper_lang,
+            language_tag=analysis.language_tag,
+            script=analysis.script,
             duration_seconds=vad_result.duration_seconds,
             speech_detected=True,
+            is_interruption=analysis.is_interruption,
+            is_wake_word=analysis.is_wake_word,
+            is_exit_phrase=analysis.is_exit_phrase,
+            command_after_wake=analysis.command_after_wake,
         )
 
-    async def transcribe_wav(self, wav_bytes: bytes) -> TranscriptionResult:
-        return await asyncio.to_thread(self._transcribe_sync, wav_bytes)
+    async def transcribe_wav(
+        self,
+        wav_bytes: bytes,
+        *,
+        language_mode: str = "auto",
+        wake_phrases: list[str] | None = None,
+        exit_phrases: list[str] | None = None,
+    ) -> TranscriptionResult:
+        return await asyncio.to_thread(
+            self._transcribe_sync,
+            wav_bytes,
+            language_mode=language_mode,
+            wake_phrases=wake_phrases,
+            exit_phrases=exit_phrases,
+        )

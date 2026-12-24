@@ -4,6 +4,8 @@ import {
   Cpu,
   History,
   PlugZap,
+  Radio,
+  Settings,
   ShieldCheck,
   Terminal,
   Volume2,
@@ -17,14 +19,15 @@ import { ChatInput } from '@/components/ChatInput'
 import { ChatMessage } from '@/components/ChatMessage'
 import { EmergencyStopButton } from '@/components/EmergencyStopButton'
 import { MemoryPanel } from '@/components/MemoryPanel'
+import { SettingsPanel } from '@/components/SettingsPanel'
 import { StatusPill } from '@/components/StatusPill'
 import { TaskTimeline } from '@/components/TaskTimeline'
 import { VoiceButton } from '@/components/VoiceButton'
 import { JarvisApiClient } from '@/lib/api'
-import { AudioRecorder, SpeechPlayer } from '@/lib/audio'
+import { AudioRecorder, ContinuousVoiceLoop, SpeechPlayer } from '@/lib/audio'
 import { JarvisWSClient } from '@/lib/ws'
 import { useJarvisStore } from '@/stores/useJarvisStore'
-import type { AgentMode } from '@/types/protocol'
+import type { AgentMode, JarvisSettings } from '@/types/protocol'
 
 const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8765'
 const DEFAULT_WS_URL = 'ws://127.0.0.1:8765/ws'
@@ -33,8 +36,11 @@ export function App(): React.JSX.Element {
   const {
     backendConnected,
     wsConnected,
+    conversationId,
     agentState,
     agentMode,
+    voiceMode,
+    lastLanguage,
     statusMessage,
     activeTaskId,
     activeGoal,
@@ -51,14 +57,19 @@ export function App(): React.JSX.Element {
     memoryOpen,
     memoryNotes,
     workflows,
+    settingsOpen,
+    settings,
     voiceStatus,
     autoSpeak,
     isListening,
     isTranscribing,
     isSpeaking,
+    lastSpokenText,
     setBackendConnected,
     setWsConnected,
     setAgentMode,
+    setVoiceMode,
+    setLastLanguage,
     setHealth,
     setTools,
     setSubmitting,
@@ -70,12 +81,15 @@ export function App(): React.JSX.Element {
     setMemoryOpen,
     setMemoryNotes,
     setWorkflows,
+    setSettingsOpen,
+    setSettings,
     setVoiceStatus,
     setAutoSpeak,
     setListening,
     setTranscribing,
     setSpeaking,
     addUserMessage,
+    addAssistantMessage,
     addErrorMessage,
     handleWSEvent
   } = useJarvisStore()
@@ -83,10 +97,15 @@ export function App(): React.JSX.Element {
   const [permissionBusy, setPermissionBusy] = useState(false)
   const [auditLoading, setAuditLoading] = useState(false)
   const [memoryLoading, setMemoryLoading] = useState(false)
+  const [settingsSaving, setSettingsSaving] = useState(false)
   const apiRef = useRef<JarvisApiClient | null>(null)
   const recorderRef = useRef<AudioRecorder>(new AudioRecorder())
+  const loopRef = useRef<ContinuousVoiceLoop | null>(null)
   const playerRef = useRef<SpeechPlayer>(new SpeechPlayer())
   const lastSpokenIdRef = useRef<string | null>(null)
+  const conversationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const voiceModeRef = useRef(voiceMode)
+  voiceModeRef.current = voiceMode
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
 
   const isBusy = useMemo(
@@ -146,15 +165,19 @@ export function App(): React.JSX.Element {
 
       const refreshHealth = async () => {
         try {
-          const [healthRes, toolsRes, voiceRes] = await Promise.all([
+          const [healthRes, toolsRes, voiceRes, settingsRes] = await Promise.all([
             api.getHealth(),
             api.listTools(),
-            api.getVoiceStatus().catch(() => null)
+            api.getVoiceStatus().catch(() => null),
+            api.getSettings().catch(() => null)
           ])
           if (cancelled) return
           setHealth(healthRes)
           setTools(toolsRes)
           setVoiceStatus(voiceRes)
+          if (settingsRes && !useJarvisStore.getState().settings) {
+            setSettings(settingsRes)
+          }
         } catch {
           if (cancelled) return
           setBackendConnected(false)
@@ -178,17 +201,32 @@ export function App(): React.JSX.Element {
     return () => {
       cancelled = true
       if (pollTimer) clearInterval(pollTimer)
+      if (conversationTimerRef.current) clearTimeout(conversationTimerRef.current)
       wsClient?.disconnect()
       playerRef.current.stop()
       void recorderRef.current.cancel()
+      void loopRef.current?.stop()
     }
-  }, [handleWSEvent, setBackendConnected, setHealth, setTools, setVoiceStatus, setWsConnected])
+  }, [
+    handleWSEvent,
+    setBackendConnected,
+    setHealth,
+    setSettings,
+    setTools,
+    setVoiceStatus,
+    setWsConnected
+  ])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  // Auto-speak new assistant messages when enabled & TTS engine available
+  // Pause hands-free loop while JARVIS is speaking to avoid self-triggering
+  useEffect(() => {
+    loopRef.current?.setPaused(isSpeaking)
+  }, [isSpeaking])
+
+  // Auto-speak new assistant messages in detected/preferred language
   useEffect(() => {
     if (!autoSpeak || !voiceStatus?.tts.available || !apiRef.current) return
     const latest = messages[messages.length - 1]
@@ -196,24 +234,42 @@ export function App(): React.JSX.Element {
     lastSpokenIdRef.current = latest.id
 
     const api = apiRef.current
+    const toSpeak = lastSpokenText || latest.content
     void api
-      .synthesizeSpeech(latest.content)
-      .then((wav) => {
-        playerRef.current.play(wav, setSpeaking)
+      .synthesizeSpeech(toSpeak, lastLanguage)
+      .then((audioBlob) => {
+        playerRef.current.play(audioBlob, setSpeaking)
       })
       .catch(() => {
         setSpeaking(false)
       })
-  }, [autoSpeak, messages, setSpeaking, voiceStatus?.tts.available])
+  }, [autoSpeak, lastLanguage, lastSpokenText, messages, setSpeaking, voiceStatus?.tts.available])
 
-  const handleSend = async (instruction: string) => {
+  const resetConversationTimeout = useCallback(() => {
+    if (conversationTimerRef.current) clearTimeout(conversationTimerRef.current)
+    const timeoutSec = settings?.conversation_timeout_seconds ?? 45
+    conversationTimerRef.current = setTimeout(() => {
+      if (voiceModeRef.current === 'conversation') {
+        setVoiceMode('wake_word')
+        const lang = useJarvisStore.getState().lastLanguage
+        addAssistantMessage(
+          lang === 'hinglish'
+            ? 'Koi command nahi mila, standby mein ja raha hoon.'
+            : 'No command heard, returning to standby.'
+        )
+      }
+    }, timeoutSec * 1000)
+  }, [addAssistantMessage, setVoiceMode, settings?.conversation_timeout_seconds])
+
+  const handleSend = async (instruction: string, language = 'auto') => {
     const api = apiRef.current
     if (!api) return
     addUserMessage(instruction)
     setSubmitting(true)
     try {
-      const resp = await api.submitCommand(instruction, agentMode)
+      const resp = await api.submitCommand(instruction, agentMode, conversationId, language)
       setActiveTaskId(resp.task_id)
+      if (voiceModeRef.current === 'conversation') resetConversationTimeout()
     } catch (err) {
       addErrorMessage(err instanceof Error ? err.message : 'Failed to submit command.')
     } finally {
@@ -221,13 +277,80 @@ export function App(): React.JSX.Element {
     }
   }
 
+  const processTranscriptUtterance = useCallback(
+    async (wavBlob: Blob, fromContinuousLoop: boolean) => {
+      const api = apiRef.current
+      if (!api) return
+      setTranscribing(true)
+      try {
+        const res = await api.transcribeAudio(wavBlob)
+        if (!res.speech_detected || !res.text.trim()) return
+
+        const lang = res.language_tag || 'en'
+        setLastLanguage(lang)
+
+        // 1. Pre-LLM multilingual interruption (independent of Ollama)
+        if (res.is_interruption) {
+          playerRef.current.stop()
+          setSpeaking(false)
+          const reply = await api.interruptVoice(lang)
+          addAssistantMessage(reply.reply)
+          return
+        }
+
+        // 2. Wake-word mode: wait for "Hey JARVIS" / "JARVIS suno"
+        if (fromContinuousLoop && voiceModeRef.current === 'wake_word') {
+          if (!res.is_wake_word) return
+          setVoiceMode('conversation')
+          resetConversationTimeout()
+          if (res.command_after_wake) {
+            await handleSend(res.command_after_wake, lang)
+          } else {
+            addAssistantMessage(lang === 'hinglish' ? 'Haan, bataiye.' : "Yes, I'm listening.")
+          }
+          return
+        }
+
+        // 3. Exit phrase returns to lightweight wake-word standby
+        if (res.is_exit_phrase) {
+          if (conversationTimerRef.current) clearTimeout(conversationTimerRef.current)
+          setVoiceMode(fromContinuousLoop ? 'wake_word' : 'manual')
+          addAssistantMessage(
+            lang === 'hinglish'
+              ? 'Theek hai, standby mein ja raha hoon.'
+              : 'Going back to standby.'
+          )
+          return
+        }
+
+        // 4. Active conversation / push-to-talk command (strip leading wake phrase if repeated)
+        if (fromContinuousLoop) resetConversationTimeout()
+        const cmd = res.is_wake_word && res.command_after_wake ? res.command_after_wake : res.text
+        await handleSend(cmd.trim(), lang)
+      } catch (err) {
+        if (!fromContinuousLoop) {
+          addErrorMessage(err instanceof Error ? err.message : 'Voice transcription failed.')
+        }
+      } finally {
+        setTranscribing(false)
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [addAssistantMessage, addErrorMessage, resetConversationTimeout, setLastLanguage, setSpeaking, setTranscribing, setVoiceMode]
+  )
+
   const handleStop = async () => {
-    // Immediately interrupt audio playback and recording even if no backend task is active
+    // Independent Emergency STOP: immediately halts audio, continuous loop, and active task
     playerRef.current.stop()
     setSpeaking(false)
+    if (conversationTimerRef.current) clearTimeout(conversationTimerRef.current)
     if (isListening) {
       await recorderRef.current.cancel()
       setListening(false)
+    }
+    if (loopRef.current?.active) {
+      await loopRef.current.stop()
+      setVoiceMode('manual')
     }
 
     const api = apiRef.current
@@ -240,30 +363,43 @@ export function App(): React.JSX.Element {
     }
   }
 
+  const handleToggleWakeMode = async () => {
+    if (voiceMode !== 'manual') {
+      if (conversationTimerRef.current) clearTimeout(conversationTimerRef.current)
+      await loopRef.current?.stop()
+      loopRef.current = null
+      setVoiceMode('manual')
+      return
+    }
+    try {
+      const loop = new ContinuousVoiceLoop({
+        onUtterance: (wav) => {
+          void processTranscriptUtterance(wav, true)
+        },
+        onError: (err) => {
+          addErrorMessage(`Hands-free mic error: ${err.message}`)
+          setVoiceMode('manual')
+        }
+      })
+      await loop.start()
+      loopRef.current = loop
+      setVoiceMode('wake_word')
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Could not start wake-word mode.')
+    }
+  }
+
   const handleVoiceToggle = async () => {
     const api = apiRef.current
     if (!api) return
 
-    // Interrupt TTS playback as soon as the user starts speaking
     playerRef.current.stop()
     setSpeaking(false)
 
     if (isListening) {
       setListening(false)
-      setTranscribing(true)
-      try {
-        const wavBlob = await recorderRef.current.stop()
-        const result = await api.transcribeAudio(wavBlob)
-        if (!result.speech_detected || !result.text.trim()) {
-          addErrorMessage('No speech detected. Please try again.')
-          return
-        }
-        await handleSend(result.text.trim())
-      } catch (err) {
-        addErrorMessage(err instanceof Error ? err.message : 'Voice transcription failed.')
-      } finally {
-        setTranscribing(false)
-      }
+      const wavBlob = await recorderRef.current.stop()
+      await processTranscriptUtterance(wavBlob, false)
       return
     }
 
@@ -296,6 +432,7 @@ export function App(): React.JSX.Element {
     setAuditOpen(next)
     if (next) {
       setMemoryOpen(false)
+      setSettingsOpen(false)
       void refreshAudit()
     }
   }
@@ -305,7 +442,39 @@ export function App(): React.JSX.Element {
     setMemoryOpen(next)
     if (next) {
       setAuditOpen(false)
+      setSettingsOpen(false)
       void refreshMemory()
+    }
+  }
+
+  const handleToggleSettings = async () => {
+    const next = !settingsOpen
+    setSettingsOpen(next)
+    if (next) {
+      setAuditOpen(false)
+      setMemoryOpen(false)
+      const api = apiRef.current
+      if (api) {
+        const s = await api.getSettings().catch(() => null)
+        if (s) setSettings(s)
+      }
+    }
+  }
+
+  const handleSaveSettings = async (patch: Partial<JarvisSettings>) => {
+    const api = apiRef.current
+    if (!api) return
+    setSettingsSaving(true)
+    try {
+      const updated = await api.updateSettings(patch)
+      setSettings(updated)
+      const vs = await api.getVoiceStatus().catch(() => null)
+      if (vs) setVoiceStatus(vs)
+      addAssistantMessage('Settings saved.')
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Failed to save settings.')
+    } finally {
+      setSettingsSaving(false)
     }
   }
 
@@ -366,27 +535,48 @@ export function App(): React.JSX.Element {
           </div>
           <div>
             <h1 className="text-sm font-semibold tracking-widest text-zinc-100">JARVIS</h1>
-            <p className="text-[11px] text-zinc-500">Phase 5 · Memory &amp; Multi-Step Agent</p>
+            <p className="text-[11px] text-zinc-500">Phase 7 · Multilingual Voice Agent</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleWakeMode()}
+            disabled={!backendConnected || !voiceStatus?.stt.available}
+            title="Toggle Wake-Word / Continuous Conversation (Hey JARVIS / JARVIS suno)"
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] transition-colors disabled:opacity-50 ${
+              voiceMode === 'conversation'
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                : voiceMode === 'wake_word'
+                  ? 'border-amber-accent/50 bg-amber-accent/15 text-amber-soft'
+                  : 'border-border bg-surface text-zinc-300 hover:bg-obsidian'
+            }`}
+          >
+            <Radio className={`h-3.5 w-3.5 ${voiceMode !== 'manual' ? 'animate-pulse' : ''}`} />
+            {voiceMode === 'conversation'
+              ? 'Live Conv'
+              : voiceMode === 'wake_word'
+                ? 'Wake Mode'
+                : 'Hands-Free'}
+          </button>
+
           <select
             value={agentMode}
             onChange={(e) => setAgentMode(e.target.value as AgentMode)}
             aria-label="Planner mode"
             className="rounded-md border border-border bg-obsidian px-2 py-1 text-[11px] text-zinc-200 focus:border-amber-accent/60 focus:outline-none"
           >
-            <option value="default">Mode: Default</option>
-            <option value="developer">Mode: Developer</option>
-            <option value="research">Mode: Research</option>
+            <option value="default">Default</option>
+            <option value="developer">Developer</option>
+            <option value="research">Research</option>
           </select>
 
           <button
             type="button"
             onClick={handleToggleMemory}
             disabled={!backendConnected}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] transition-colors disabled:opacity-50 ${
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:opacity-50 ${
               memoryOpen
                 ? 'border-amber-accent/50 bg-amber-accent/15 text-amber-soft'
                 : 'border-border bg-surface text-zinc-300 hover:bg-obsidian'
@@ -394,6 +584,20 @@ export function App(): React.JSX.Element {
           >
             <Brain className="h-3.5 w-3.5" />
             Memory
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleSettings()}
+            disabled={!backendConnected}
+            aria-label="Open language and voice settings"
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors disabled:opacity-50 ${
+              settingsOpen
+                ? 'border-amber-accent/50 bg-amber-accent/15 text-amber-soft'
+                : 'border-border bg-surface text-zinc-300 hover:bg-obsidian'
+            }`}
+          >
+            <Settings className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -597,7 +801,10 @@ export function App(): React.JSX.Element {
               }
               onSubmit={(text) => void handleSend(text)}
             />
-            <EmergencyStopButton active={isBusy || isListening} onStop={() => void handleStop()} />
+            <EmergencyStopButton
+              active={isBusy || isListening || voiceMode !== 'manual'}
+              onStop={() => void handleStop()}
+            />
           </footer>
         </main>
 
@@ -622,6 +829,15 @@ export function App(): React.JSX.Element {
           onDeleteWorkflow={(id) => void handleDeleteWorkflow(id)}
           onRefresh={() => void refreshMemory()}
           onClose={() => setMemoryOpen(false)}
+        />
+
+        {/* Language & Voice Settings Drawer */}
+        <SettingsPanel
+          open={settingsOpen}
+          settings={settings}
+          saving={settingsSaving}
+          onSave={(patch) => void handleSaveSettings(patch)}
+          onClose={() => setSettingsOpen(false)}
         />
       </div>
 
