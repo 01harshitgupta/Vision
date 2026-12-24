@@ -21,12 +21,22 @@ from api.ws import WebSocketManager
 from api.ws import router as ws_router
 from config import Settings, get_settings
 from security.audit_log import AuditLog
+from security.path_guard import PathGuard
 from security.permissions import PermissionManager
 from services.app_launcher import AppLauncher
 from services.health import HealthService
 from services.ollama_client import OllamaClient
 from tools.app_control import build_launch_app_tool
+from tools.browser import BrowserSession, build_browser_tools
+from tools.document import build_create_document_tool, build_read_file_tool
 from tools.echo import build_echo_tool
+from tools.file_ops import (
+    build_delete_files_tool,
+    build_find_duplicates_tool,
+    build_organize_files_tool,
+    build_rename_file_tool,
+    build_search_files_tool,
+)
 from tools.keyboard_mouse import build_click_tool, build_press_keys_tool, build_type_text_tool
 from tools.registry import ToolRegistry
 from tools.screenshot import build_screenshot_tool
@@ -48,6 +58,8 @@ def create_app(
     verifier: ActionVerifier | None = None,
     stt: SpeechToText | None = None,
     tts: TextToSpeech | None = None,
+    path_guard: PathGuard | None = None,
+    browser_session: BrowserSession | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
 
@@ -72,6 +84,19 @@ def create_app(
     registry.register(build_type_text_tool(timeout_seconds=cfg.tool_timeout_seconds))
     registry.register(build_press_keys_tool(timeout_seconds=cfg.tool_timeout_seconds))
     registry.register(build_click_tool(timeout_seconds=cfg.tool_timeout_seconds))
+
+    # Phase 4 file intelligence, PDF/document, and Playwright browser tools
+    guard = path_guard or PathGuard(allowed_roots=cfg.allowed_roots or None)
+    browser = browser_session or BrowserSession()
+    registry.register(build_search_files_tool(guard, timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_read_file_tool(guard, timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_find_duplicates_tool(guard, timeout_seconds=60.0))
+    registry.register(build_rename_file_tool(guard, timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_create_document_tool(guard, timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_organize_files_tool(guard, timeout_seconds=cfg.tool_timeout_seconds))
+    registry.register(build_delete_files_tool(guard, timeout_seconds=cfg.tool_timeout_seconds))
+    for tool in build_browser_tools(browser, guard, timeout_seconds=35.0):
+        registry.register(tool)
 
     db_audit = audit_log or AuditLog(cfg.db_path)
     permissions = PermissionManager(
@@ -107,6 +132,7 @@ def create_app(
     async def lifespan(app: FastAPI):
         yield
         await app.state.orchestrator.shutdown()
+        await app.state.browser.close()
         app.state.stt.unload()
 
     app = FastAPI(title="JARVIS Backend", version=cfg.version, lifespan=lifespan)
@@ -118,6 +144,8 @@ def create_app(
     app.state.permissions = permissions
     app.state.orchestrator = orchestrator
     app.state.health_service = health_service
+    app.state.path_guard = guard
+    app.state.browser = browser
     app.state.stt = voice_stt
     app.state.tts = voice_tts
     app.state.wakeword = voice_wakeword

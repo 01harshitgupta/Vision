@@ -67,6 +67,11 @@ class Settings:
         )
     )
 
+    # File intelligence allowed roots (Phase 4, optional CSV override)
+    allowed_roots: list[str] = field(
+        default_factory=lambda: _parse_csv(os.getenv("JARVIS_ALLOWED_ROOTS", ""))
+    )
+
     cors_origins: list[str] = field(
         default_factory=lambda: _parse_csv(
             os.getenv(

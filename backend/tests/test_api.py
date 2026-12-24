@@ -93,6 +93,18 @@ def test_health_and_tools_endpoints(tmp_path: Path) -> None:
             "type_text",
             "press_keys",
             "click",
+            "search_files",
+            "read_file",
+            "find_duplicates",
+            "rename_file",
+            "create_document",
+            "organize_files",
+            "delete_files",
+            "browser_open",
+            "browser_search",
+            "browser_extract",
+            "browser_fill_form",
+            "browser_download",
         }
 
 

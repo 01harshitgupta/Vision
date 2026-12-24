@@ -71,13 +71,21 @@
 - [x] Live `/voice/status` confirms `faster-whisper` (`cpu`, `int8`, lazy), `piper_installed=true`, `sapi5_available=true`, `wakeword.enabled=false`
 - [x] Live `/voice/speak` verified on `127.0.0.1:8765` (`200`, `sapi5`, `101662 bytes`, `RIFF` WAV header)
 - [x] Committed & pushed to `origin/main`
-- [ ] Interactive mic check: restart backend (if an older Phase 2 instance is running on port `8765`), launch `npm run dev`, click mic button to speak a command, and confirm spoken response (first Whisper transcription downloads `base` weights once into HuggingFace cache)
+- [x] Interactive mic check verified by user (`npm run dev`, mic button enabled and working!)
 - [ ] Optional Piper voice upgrade: place any `.onnx` + `.onnx.json` Piper voice model in `resources/voices/` to switch automatically from `sapi5` to `piper`
 
-### Phase 4 — Browser & File Agent (`pending`)
-- [ ] Playwright Chromium browser tools
-- [ ] Path guard & file search/read/organize/dedupe/document generation
-- [ ] PDF reading (`pypdf` / `pdfplumber`)
+### Phase 4 — Browser & File Agent (`completed`)
+- [x] Backend deps installed: `playwright==1.66.1`, `pypdf==5.9.0`, `send2trash==1.8.3`
+- [x] `PathGuard` (`backend/security/path_guard.py`) enforcing allowed roots, symlink resolution, traversal & protected-dir blocking
+- [x] File & document tools: `search_files`, `read_file` (text + PDF via `pypdf`), `find_duplicates` (SHA-256), `rename_file`, `create_document`, `organize_files`, `delete_files` (Recycle Bin via `send2trash`)
+- [x] Playwright browser tools (`backend/tools/browser.py`): `browser_open`, `browser_search`, `browser_extract`, `browser_fill_form`, `browser_download` (http/https scheme check, confirmation tiers, no CAPTCHA/auth bypass)
+- [x] 21 total tools registered in `ToolRegistry` and wired in `backend/main.py`
+- [x] Note: run `backend\.venv\Scripts\playwright.exe install chromium` once to enable live Chromium launches
+
+#### Phase 4 Verification Checklist
+- [x] `ruff check .` passes — All checks passed
+- [x] `pytest` passes — 32/32 passed (`test_path_guard.py`, `test_file_ops.py`, `test_browser.py`, plus all Phase 1–3 tests)
+- [x] Committed & pushed to `origin/main`
 
 ### Phase 5 — Memory & Advanced Agent (`pending`)
 - [ ] SQLite persistence with numbered SQL migrations
