@@ -14,13 +14,17 @@ from agent.planner import Planner
 from agent.schemas import HealthResponse
 from agent.verifier import ActionVerifier
 from api.routes_commands import router as commands_router
+from api.routes_memory import router as memory_router
 from api.routes_security import router as security_router
 from api.routes_tasks import router as tasks_router
 from api.routes_voice import router as voice_router
 from api.ws import WebSocketManager
 from api.ws import router as ws_router
 from config import Settings, get_settings
+from memory.db import Database
+from memory.repository import MemoryRepository
 from security.audit_log import AuditLog
+from security.command_allowlist import CommandAllowlist
 from security.path_guard import PathGuard
 from security.permissions import PermissionManager
 from services.app_launcher import AppLauncher
@@ -38,8 +42,10 @@ from tools.file_ops import (
     build_search_files_tool,
 )
 from tools.keyboard_mouse import build_click_tool, build_press_keys_tool, build_type_text_tool
+from tools.memory_tool import build_memory_tools
 from tools.registry import ToolRegistry
 from tools.screenshot import build_screenshot_tool
+from tools.terminal import build_terminal_tools
 from tools.ui_automation import (
     build_close_app_tool,
     build_focus_window_tool,
@@ -98,7 +104,16 @@ def create_app(
     for tool in build_browser_tools(browser, guard, timeout_seconds=35.0):
         registry.register(tool)
 
+    # Phase 5 SQLite memory, workflows, and allowlisted terminal tools
     db_audit = audit_log or AuditLog(cfg.db_path)
+    db = Database(db_audit.db_path)
+    memory_repo = MemoryRepository(db)
+    allowlist = CommandAllowlist()
+    for tool in build_memory_tools(memory_repo, timeout_seconds=10.0):
+        registry.register(tool)
+    for tool in build_terminal_tools(allowlist, guard, timeout_seconds=60.0):
+        registry.register(tool)
+
     permissions = PermissionManager(
         emit_event=ws_manager.broadcast,
         timeout_seconds=cfg.permission_timeout_seconds,
@@ -119,6 +134,7 @@ def create_app(
         permissions=permissions,
         verifier=action_verifier,
         audit_log=db_audit,
+        memory=memory_repo,
     )
     health_service = HealthService(version=cfg.version, ollama=ollama)
     voice_stt = stt or SpeechToText(
@@ -141,6 +157,7 @@ def create_app(
     app.state.registry = registry
     app.state.ollama = ollama
     app.state.audit_log = db_audit
+    app.state.memory = memory_repo
     app.state.permissions = permissions
     app.state.orchestrator = orchestrator
     app.state.health_service = health_service
@@ -169,6 +186,7 @@ def create_app(
 
     app.include_router(commands_router)
     app.include_router(tasks_router)
+    app.include_router(memory_router)
     app.include_router(security_router)
     app.include_router(voice_router)
     app.include_router(ws_router)

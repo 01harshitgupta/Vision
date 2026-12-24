@@ -130,6 +130,28 @@ export const TranscriptionResponseSchema = z.object({
 })
 export type TranscriptionResponse = z.infer<typeof TranscriptionResponseSchema>
 
+export const AgentModeSchema = z.enum(['default', 'developer', 'research'])
+export type AgentMode = z.infer<typeof AgentModeSchema>
+
+export const MemoryNoteSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  content: z.string(),
+  source_task_id: z.string().nullable().optional(),
+  created_at: z.string(),
+  updated_at: z.string()
+})
+export type MemoryNote = z.infer<typeof MemoryNoteSchema>
+
+export const WorkflowSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string().default(''),
+  steps: z.array(z.record(z.unknown())),
+  created_at: z.string()
+})
+export type WorkflowItem = z.infer<typeof WorkflowSchema>
+
 export const WSEventSchema = z.object({
   type: z.string(),
   payload: z.record(z.unknown()),

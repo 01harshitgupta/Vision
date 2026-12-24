@@ -1,0 +1,21 @@
+{
+  "allowed_commands": [
+    "git",
+    "python",
+    "pytest",
+    "npm",
+    "pip"
+  ],
+  "blocked_arg_tokens": [
+    ";",
+    "&&",
+    "||",
+    "|",
+    "`",
+    "$(",
+    ">",
+    "<",
+    "\n",
+    "\r"
+  ]
+}

@@ -1,4 +1,4 @@
-"""Task orchestrator: state machine, permissions, verification, audit log, and WS events."""
+"""Task orchestrator: state machine, permissions, retries, memory persistence, WS events."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from agent.schemas import (
     AgentState,
     PermissionTier,
     StepStatus,
+    TaskPlan,
     TaskRecord,
     TaskStatus,
     TaskStepRecord,
@@ -21,6 +22,7 @@ from agent.schemas import (
     utc_now_iso,
 )
 from agent.verifier import ActionVerifier
+from memory.repository import MemoryRepository
 from security.audit_log import AuditLog
 from security.permissions import PermissionManager
 from tools.registry import ToolRegistry
@@ -31,7 +33,7 @@ EventEmitter = Callable[[WSEvent], Awaitable[None]]
 
 
 class TaskOrchestrator:
-    """Executes one task at a time with permission gating, verification, and STOP support."""
+    """Executes one task at a time with permission gating, retry, verification, and STOP."""
 
     def __init__(
         self,
@@ -41,6 +43,8 @@ class TaskOrchestrator:
         permissions: PermissionManager | None = None,
         verifier: ActionVerifier | None = None,
         audit_log: AuditLog | None = None,
+        memory: MemoryRepository | None = None,
+        max_step_retries: int = 1,
     ) -> None:
         self.planner = planner
         self.registry = registry
@@ -48,6 +52,8 @@ class TaskOrchestrator:
         self.permissions = permissions
         self.verifier = verifier or ActionVerifier()
         self.audit_log = audit_log
+        self.memory = memory
+        self.max_step_retries = max_step_retries
 
         self.state: AgentState = AgentState.IDLE
         self.active_task_id: str | None = None
@@ -97,38 +103,100 @@ class TaskOrchestrator:
                 result=result,
                 details=details,
             )
-        except Exception:  # noqa: BLE001 - never crash execution due to audit write
+        except Exception:  # noqa: BLE001
             logger.exception("Failed to write audit log row for action=%s", action)
 
-    async def submit(self, instruction: str) -> TaskRecord:
+    def _persist_task(self, record: TaskRecord, conversation_id: str | None = None) -> None:
+        if self.memory is None:
+            return
+        try:
+            self.memory.save_task(
+                task_id=record.id,
+                conversation_id=conversation_id,
+                user_instruction=record.user_instruction,
+                status=record.status.value,
+                started_at=record.started_at,
+                completed_at=record.completed_at,
+                error=record.error,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to persist task %s", record.id)
+
+    async def submit(
+        self,
+        instruction: str,
+        *,
+        conversation_id: str | None = None,
+        mode: str = "default",
+    ) -> TaskRecord:
         cleaned = instruction.strip()
         if not cleaned:
             raise ValueError("Instruction must not be empty.")
 
         async with self._lock:
-            if self.active_task_id is not None:
-                active = self._tasks.get(self.active_task_id)
-                if active and active.status in (TaskStatus.PLANNED, TaskStatus.RUNNING):
-                    raise RuntimeError(
-                        "Another task is currently running. Wait for it or press STOP first."
-                    )
-
+            self._check_idle()
             task_id = str(uuid.uuid4())
             record = TaskRecord(id=task_id, user_instruction=cleaned, status=TaskStatus.PLANNED)
             self._tasks[task_id] = record
             self.active_task_id = task_id
+
+            if self.memory is not None and conversation_id:
+                self.memory.add_message(conversation_id, "user", cleaned)
+            self._persist_task(record, conversation_id=conversation_id)
 
             self._audit(
                 actor="user",
                 action="task_submitted",
                 target=task_id,
                 result="accepted",
-                details={"instruction": cleaned[:500]},
+                details={"instruction": cleaned[:500], "mode": mode},
             )
 
-            runner = asyncio.create_task(self._run_task(task_id), name=f"jarvis-task-{task_id[:8]}")
+            runner = asyncio.create_task(
+                self._run_task(task_id, conversation_id=conversation_id, mode=mode),
+                name=f"jarvis-task-{task_id[:8]}",
+            )
             self._runners[task_id] = runner
             return record
+
+    async def submit_plan(
+        self,
+        label: str,
+        plan: TaskPlan,
+        *,
+        conversation_id: str | None = None,
+    ) -> TaskRecord:
+        """Execute a pre-validated reusable workflow plan through full permission gating."""
+        async with self._lock:
+            self._check_idle()
+            task_id = str(uuid.uuid4())
+            record = TaskRecord(
+                id=task_id,
+                user_instruction=label,
+                goal=plan.goal,
+                status=TaskStatus.PLANNED,
+            )
+            self._tasks[task_id] = record
+            self.active_task_id = task_id
+            self._persist_task(record, conversation_id=conversation_id)
+            runner = asyncio.create_task(
+                self._run_task(
+                    task_id,
+                    conversation_id=conversation_id,
+                    preplanned=plan,
+                ),
+                name=f"jarvis-wf-{task_id[:8]}",
+            )
+            self._runners[task_id] = runner
+            return record
+
+    def _check_idle(self) -> None:
+        if self.active_task_id is not None:
+            active = self._tasks.get(self.active_task_id)
+            if active and active.status in (TaskStatus.PLANNED, TaskStatus.RUNNING):
+                raise RuntimeError(
+                    "Another task is currently running. Wait for it or press STOP first."
+                )
 
     async def cancel(self, task_id: str) -> tuple[bool, TaskRecord | None]:
         record = self._tasks.get(task_id)
@@ -148,7 +216,6 @@ class TaskOrchestrator:
         return False, record
 
     async def shutdown(self) -> None:
-        """Cancel any active task cleanly when shutting down."""
         for task_id in list(self._runners.keys()):
             if self.permissions is not None:
                 self.permissions.clear_task(task_id)
@@ -158,14 +225,37 @@ class TaskOrchestrator:
                 with contextlib.suppress(asyncio.CancelledError):
                     await runner
 
-    async def _run_task(self, task_id: str) -> None:
+    async def _run_task(
+        self,
+        task_id: str,
+        *,
+        conversation_id: str | None = None,
+        mode: str = "default",
+        preplanned: TaskPlan | None = None,
+    ) -> None:
         record = self._tasks[task_id]
         record.status = TaskStatus.RUNNING
         record.started_at = utc_now_iso()
+        self._persist_task(record, conversation_id=conversation_id)
 
         try:
-            await self._set_state(AgentState.PLANNING, "Planning task with local model...")
-            plan, active_model = await self.planner.create_plan(record.user_instruction)
+            if preplanned is not None:
+                plan = preplanned
+                active_model = "workflow"
+            else:
+                await self._set_state(AgentState.PLANNING, f"Planning task ({mode} mode)...")
+                notes = self.memory.list_notes(limit=10) if self.memory else []
+                history = (
+                    self.memory.list_messages(conversation_id, limit=8)
+                    if (self.memory and conversation_id)
+                    else []
+                )
+                plan, active_model = await self.planner.create_plan(
+                    record.user_instruction,
+                    mode=mode,
+                    memory_notes=notes,
+                    recent_messages=history,
+                )
 
             record.goal = plan.goal
             if plan.clarifying_question and not plan.steps:
@@ -173,13 +263,13 @@ class TaskOrchestrator:
                 record.summary = plan.clarifying_question
                 record.status = TaskStatus.COMPLETED
                 record.completed_at = utc_now_iso()
+                self._persist_task(record, conversation_id=conversation_id)
+                if self.memory is not None and conversation_id:
+                    self.memory.add_message(conversation_id, "assistant", plan.clarifying_question)
                 await self._emit(
                     WSEvent(
                         type="clarification_request",
-                        payload={
-                            "task_id": task_id,
-                            "question": plan.clarifying_question,
-                        },
+                        payload={"task_id": task_id, "question": plan.clarifying_question},
                     )
                 )
                 await self._emit(
@@ -282,10 +372,11 @@ class TaskOrchestrator:
                             record,
                             "PERMISSION_DENIED",
                             f"Stopped before '{step.tool_name}': {reason}",
+                            conversation_id=conversation_id,
                         )
                         return
 
-                # 2. Execute tool
+                # 2. Execute tool (bounded retry with backoff for safe READ tools only)
                 await self._set_state(AgentState.EXECUTING, f"Executing: {step.tool_name}")
                 step.status = StepStatus.RUNNING
                 step.started_at = utc_now_iso()
@@ -301,7 +392,13 @@ class TaskOrchestrator:
                     )
                 )
 
+                attempts = self.max_step_retries + 1 if tier == PermissionTier.READ else 1
                 result = await self.registry.execute(step.tool_name, step.args)
+                for attempt in range(1, attempts):
+                    if result.success:
+                        break
+                    await asyncio.sleep(0.25 * attempt)
+                    result = await self.registry.execute(step.tool_name, step.args)
 
                 # 3. Verify outcome
                 verification = await self.verifier.verify(step.tool_name, step.args, result)
@@ -309,8 +406,10 @@ class TaskOrchestrator:
                 step_ok = result.success and verification.passed
                 step.result = result
                 step.status = StepStatus.SUCCESS if step_ok else StepStatus.FAILED
-                step.error = result.error if not result.success else (
-                    None if verification.passed else verification.evidence
+                step.error = (
+                    result.error
+                    if not result.success
+                    else (None if verification.passed else verification.evidence)
                 )
                 evidence_text = verification.evidence or result.evidence
 
@@ -346,7 +445,9 @@ class TaskOrchestrator:
 
                 if not step_ok:
                     err_msg = step.error or f"Step '{step.id}' failed verification."
-                    await self._fail_task(record, "STEP_FAILED", err_msg)
+                    await self._fail_task(
+                        record, "STEP_FAILED", err_msg, conversation_id=conversation_id
+                    )
                     return
 
                 summaries.append(
@@ -357,6 +458,9 @@ class TaskOrchestrator:
             joined = " ".join(s for s in summaries if s).strip()
             record.summary = joined or f"Completed: {plan.goal}"
             record.completed_at = utc_now_iso()
+            self._persist_task(record, conversation_id=conversation_id)
+            if self.memory is not None and conversation_id:
+                self.memory.add_message(conversation_id, "assistant", record.summary)
 
             await self._emit(
                 WSEvent(
@@ -384,6 +488,7 @@ class TaskOrchestrator:
             record.status = TaskStatus.CANCELLED
             record.error = "Task cancelled by user (Emergency STOP)."
             record.completed_at = utc_now_iso()
+            self._persist_task(record, conversation_id=conversation_id)
             for step in record.steps:
                 if step.status == StepStatus.RUNNING:
                     step.status = StepStatus.FAILED
@@ -391,12 +496,7 @@ class TaskOrchestrator:
                     step.completed_at = utc_now_iso()
                 elif step.status == StepStatus.PENDING:
                     step.status = StepStatus.SKIPPED
-            self._audit(
-                actor="user",
-                action="task_cancelled",
-                target=task_id,
-                result="cancelled",
-            )
+            self._audit(actor="user", action="task_cancelled", target=task_id, result="cancelled")
             await self._emit(
                 WSEvent(
                     type="task_complete",
@@ -411,14 +511,23 @@ class TaskOrchestrator:
             raise
 
         except PlannerUnavailableError as exc:
-            await self._fail_task(record, "OLLAMA_UNAVAILABLE", str(exc))
+            await self._fail_task(
+                record, "OLLAMA_UNAVAILABLE", str(exc), conversation_id=conversation_id
+            )
 
         except PlanningError as exc:
-            await self._fail_task(record, "PLANNING_FAILED", str(exc))
+            await self._fail_task(
+                record, "PLANNING_FAILED", str(exc), conversation_id=conversation_id
+            )
 
-        except Exception as exc:  # noqa: BLE001 - guarantee clean terminal state
+        except Exception as exc:  # noqa: BLE001
             logger.exception("Unhandled task error for %s", task_id)
-            await self._fail_task(record, "INTERNAL_ERROR", f"Unexpected error: {exc}")
+            await self._fail_task(
+                record,
+                "INTERNAL_ERROR",
+                f"Unexpected error: {exc}",
+                conversation_id=conversation_id,
+            )
 
         finally:
             if self.permissions is not None:
@@ -432,11 +541,19 @@ class TaskOrchestrator:
             return self.registry.get(tool_name).permission_tier
         return PermissionTier.WRITE
 
-    async def _fail_task(self, record: TaskRecord, code: str, message: str) -> None:
+    async def _fail_task(
+        self,
+        record: TaskRecord,
+        code: str,
+        message: str,
+        *,
+        conversation_id: str | None = None,
+    ) -> None:
         record.status = TaskStatus.FAILED
         record.error = message
         record.summary = message
         record.completed_at = utc_now_iso()
+        self._persist_task(record, conversation_id=conversation_id)
         await self._emit(
             WSEvent(
                 type="error",

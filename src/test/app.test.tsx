@@ -6,6 +6,7 @@ import { EmergencyStopButton } from '@/components/EmergencyStopButton'
 import { ApprovalDialog } from '@/components/ApprovalDialog'
 import { AuditLogViewer } from '@/components/AuditLogViewer'
 import { VoiceButton } from '@/components/VoiceButton'
+import { MemoryPanel } from '@/components/MemoryPanel'
 import { encodePcm16Wav } from '@/lib/audio'
 import { useJarvisStore } from '@/stores/useJarvisStore'
 
@@ -181,5 +182,48 @@ describe('JARVIS Phase 1 UI & Store', () => {
     const wave = String.fromCharCode(...header.slice(8, 12))
     expect(riff).toBe('RIFF')
     expect(wave).toBe('WAVE')
+  })
+
+  it('renders MemoryPanel notes, adds note, and triggers workflow run', () => {
+    let added = ''
+    let ranId = ''
+    render(
+      <MemoryPanel
+        open={true}
+        notes={[
+          {
+            id: 'n1',
+            kind: 'fact',
+            content: 'Repo is Vision',
+            created_at: '2026-12-24T00:00:00Z',
+            updated_at: '2026-12-24T00:00:00Z'
+          }
+        ]}
+        workflows={[
+          {
+            id: 'w1',
+            name: 'Echo Test',
+            description: 'Quick echo',
+            steps: [{ id: 's1', tool: 'echo' }],
+            created_at: '2026-12-24T00:00:00Z'
+          }
+        ]}
+        onAddNote={(c) => (added = c)}
+        onDeleteNote={() => undefined}
+        onRunWorkflow={(id) => (ranId = id)}
+        onDeleteWorkflow={() => undefined}
+        onRefresh={() => undefined}
+        onClose={() => undefined}
+      />
+    )
+    expect(screen.getByText('Repo is Vision')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Memory note content'), {
+      target: { value: 'Use concise replies' }
+    })
+    fireEvent.click(screen.getByLabelText('Save memory note'))
+    expect(added).toBe('Use concise replies')
+
+    fireEvent.click(screen.getByLabelText('Run workflow Echo Test'))
+    expect(ranId).toBe('w1')
   })
 })

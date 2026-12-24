@@ -59,7 +59,14 @@ class Planner:
 
         return plan
 
-    async def create_plan(self, instruction: str) -> tuple[TaskPlan, str]:
+    async def create_plan(
+        self,
+        instruction: str,
+        *,
+        mode: str = "default",
+        memory_notes: list[dict] | None = None,
+        recent_messages: list[dict] | None = None,
+    ) -> tuple[TaskPlan, str]:
         """Return (validated TaskPlan, active model name)."""
         status = await self.ollama.check_status()
         if not status.reachable:
@@ -74,7 +81,12 @@ class Planner:
                 f"Run: ollama pull {status.configured_model}"
             )
 
-        system_prompt = build_planner_system_prompt(self.registry.catalog_for_prompt())
+        system_prompt = build_planner_system_prompt(
+            self.registry.catalog_for_prompt(),
+            mode=mode,
+            memory_notes=memory_notes,
+            recent_messages=recent_messages,
+        )
         user_prompt = f"User instruction: {instruction.strip()}"
         last_error: str | None = None
 

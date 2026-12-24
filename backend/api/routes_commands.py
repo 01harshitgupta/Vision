@@ -14,7 +14,11 @@ router = APIRouter()
 async def submit_command(body: CommandRequest, request: Request) -> CommandResponse:
     orchestrator: TaskOrchestrator = request.app.state.orchestrator
     try:
-        task = await orchestrator.submit(body.instruction)
+        task = await orchestrator.submit(
+            body.instruction,
+            conversation_id=body.conversation_id,
+            mode=body.mode,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

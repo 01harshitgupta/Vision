@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Brain,
   Cpu,
   History,
   PlugZap,
@@ -15,6 +16,7 @@ import { AuditLogViewer } from '@/components/AuditLogViewer'
 import { ChatInput } from '@/components/ChatInput'
 import { ChatMessage } from '@/components/ChatMessage'
 import { EmergencyStopButton } from '@/components/EmergencyStopButton'
+import { MemoryPanel } from '@/components/MemoryPanel'
 import { StatusPill } from '@/components/StatusPill'
 import { TaskTimeline } from '@/components/TaskTimeline'
 import { VoiceButton } from '@/components/VoiceButton'
@@ -22,6 +24,7 @@ import { JarvisApiClient } from '@/lib/api'
 import { AudioRecorder, SpeechPlayer } from '@/lib/audio'
 import { JarvisWSClient } from '@/lib/ws'
 import { useJarvisStore } from '@/stores/useJarvisStore'
+import type { AgentMode } from '@/types/protocol'
 
 const DEFAULT_BACKEND_URL = 'http://127.0.0.1:8765'
 const DEFAULT_WS_URL = 'ws://127.0.0.1:8765/ws'
@@ -31,6 +34,7 @@ export function App(): React.JSX.Element {
     backendConnected,
     wsConnected,
     agentState,
+    agentMode,
     statusMessage,
     activeTaskId,
     activeGoal,
@@ -44,6 +48,9 @@ export function App(): React.JSX.Element {
     pendingPermission,
     auditOpen,
     auditEntries,
+    memoryOpen,
+    memoryNotes,
+    workflows,
     voiceStatus,
     autoSpeak,
     isListening,
@@ -51,6 +58,7 @@ export function App(): React.JSX.Element {
     isSpeaking,
     setBackendConnected,
     setWsConnected,
+    setAgentMode,
     setHealth,
     setTools,
     setSubmitting,
@@ -59,6 +67,9 @@ export function App(): React.JSX.Element {
     setPendingPermission,
     setAuditOpen,
     setAuditEntries,
+    setMemoryOpen,
+    setMemoryNotes,
+    setWorkflows,
     setVoiceStatus,
     setAutoSpeak,
     setListening,
@@ -71,6 +82,7 @@ export function App(): React.JSX.Element {
 
   const [permissionBusy, setPermissionBusy] = useState(false)
   const [auditLoading, setAuditLoading] = useState(false)
+  const [memoryLoading, setMemoryLoading] = useState(false)
   const apiRef = useRef<JarvisApiClient | null>(null)
   const recorderRef = useRef<AudioRecorder>(new AudioRecorder())
   const playerRef = useRef<SpeechPlayer>(new SpeechPlayer())
@@ -101,6 +113,21 @@ export function App(): React.JSX.Element {
       setAuditLoading(false)
     }
   }, [setAuditEntries])
+
+  const refreshMemory = useCallback(async () => {
+    const api = apiRef.current
+    if (!api) return
+    setMemoryLoading(true)
+    try {
+      const [notes, wfs] = await Promise.all([api.listMemoryNotes(), api.listWorkflows()])
+      setMemoryNotes(notes)
+      setWorkflows(wfs)
+    } catch {
+      // ignore transient error
+    } finally {
+      setMemoryLoading(false)
+    }
+  }, [setMemoryNotes, setWorkflows])
 
   useEffect(() => {
     let wsClient: JarvisWSClient | null = null
@@ -185,7 +212,7 @@ export function App(): React.JSX.Element {
     addUserMessage(instruction)
     setSubmitting(true)
     try {
-      const resp = await api.submitCommand(instruction)
+      const resp = await api.submitCommand(instruction, agentMode)
       setActiveTaskId(resp.task_id)
     } catch (err) {
       addErrorMessage(err instanceof Error ? err.message : 'Failed to submit command.')
@@ -267,7 +294,63 @@ export function App(): React.JSX.Element {
   const handleToggleAudit = () => {
     const next = !auditOpen
     setAuditOpen(next)
-    if (next) void refreshAudit()
+    if (next) {
+      setMemoryOpen(false)
+      void refreshAudit()
+    }
+  }
+
+  const handleToggleMemory = () => {
+    const next = !memoryOpen
+    setMemoryOpen(next)
+    if (next) {
+      setAuditOpen(false)
+      void refreshMemory()
+    }
+  }
+
+  const handleAddMemoryNote = async (content: string, kind: string) => {
+    const api = apiRef.current
+    if (!api) return
+    try {
+      await api.createMemoryNote(content, kind)
+      await refreshMemory()
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Failed to save memory note.')
+    }
+  }
+
+  const handleDeleteMemoryNote = async (noteId: string) => {
+    const api = apiRef.current
+    if (!api) return
+    try {
+      await api.deleteMemoryNote(noteId)
+      await refreshMemory()
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Failed to delete memory note.')
+    }
+  }
+
+  const handleRunWorkflow = async (workflowId: string) => {
+    const api = apiRef.current
+    if (!api) return
+    try {
+      const resp = await api.runWorkflow(workflowId)
+      setActiveTaskId(resp.task_id)
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Failed to run workflow.')
+    }
+  }
+
+  const handleDeleteWorkflow = async (workflowId: string) => {
+    const api = apiRef.current
+    if (!api) return
+    try {
+      await api.deleteWorkflow(workflowId)
+      await refreshMemory()
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Failed to delete workflow.')
+    }
   }
 
   const ollamaOnline = Boolean(health?.ollama.reachable)
@@ -283,11 +366,35 @@ export function App(): React.JSX.Element {
           </div>
           <div>
             <h1 className="text-sm font-semibold tracking-widest text-zinc-100">JARVIS</h1>
-            <p className="text-[11px] text-zinc-500">Phase 3 · Voice &amp; Desktop Agent</p>
+            <p className="text-[11px] text-zinc-500">Phase 5 · Memory &amp; Multi-Step Agent</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          <select
+            value={agentMode}
+            onChange={(e) => setAgentMode(e.target.value as AgentMode)}
+            aria-label="Planner mode"
+            className="rounded-md border border-border bg-obsidian px-2 py-1 text-[11px] text-zinc-200 focus:border-amber-accent/60 focus:outline-none"
+          >
+            <option value="default">Mode: Default</option>
+            <option value="developer">Mode: Developer</option>
+            <option value="research">Mode: Research</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={handleToggleMemory}
+            disabled={!backendConnected}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] transition-colors disabled:opacity-50 ${
+              memoryOpen
+                ? 'border-amber-accent/50 bg-amber-accent/15 text-amber-soft'
+                : 'border-border bg-surface text-zinc-300 hover:bg-obsidian'
+            }`}
+          >
+            <Brain className="h-3.5 w-3.5" />
+            Memory
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -501,6 +608,20 @@ export function App(): React.JSX.Element {
           loading={auditLoading}
           onRefresh={() => void refreshAudit()}
           onClose={() => setAuditOpen(false)}
+        />
+
+        {/* Memory & Workflows Drawer */}
+        <MemoryPanel
+          open={memoryOpen}
+          notes={memoryNotes}
+          workflows={workflows}
+          loading={memoryLoading}
+          onAddNote={(content, kind) => void handleAddMemoryNote(content, kind)}
+          onDeleteNote={(id) => void handleDeleteMemoryNote(id)}
+          onRunWorkflow={(id) => void handleRunWorkflow(id)}
+          onDeleteWorkflow={(id) => void handleDeleteWorkflow(id)}
+          onRefresh={() => void refreshMemory()}
+          onClose={() => setMemoryOpen(false)}
         />
       </div>
 

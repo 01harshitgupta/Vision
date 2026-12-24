@@ -105,6 +105,10 @@ def test_health_and_tools_endpoints(tmp_path: Path) -> None:
             "browser_extract",
             "browser_fill_form",
             "browser_download",
+            "remember",
+            "recall",
+            "run_terminal",
+            "run_tests",
         }
 
 
@@ -226,3 +230,49 @@ def test_cancel_running_task(tmp_path: Path) -> None:
         assert cancel.status_code == 200
         assert cancel.json()["cancelled"] is True
         assert cancel.json()["status"] == "cancelled"
+
+
+def test_memory_notes_and_workflow_replay_endpoints(tmp_path: Path) -> None:
+    app = create_app(
+        ollama_client=FakeOllama([], reachable=False),  # type: ignore[arg-type]
+        audit_log=AuditLog(tmp_path / "jarvis.db"),
+    )
+    with TestClient(app) as client:
+        note = client.post(
+            "/memory/notes",
+            json={"content": "Prefer concise reports", "kind": "preference"},
+        )
+        assert note.status_code == 201
+        note_id = note.json()["id"]
+
+        listed = client.get("/memory/notes?query=concise")
+        assert listed.status_code == 200
+        assert len(listed.json()) == 1
+
+        wf = client.post(
+            "/workflows",
+            json={
+                "name": "Smoke Echo",
+                "description": "Quick echo workflow",
+                "steps": [
+                    {
+                        "id": "step_1",
+                        "tool": "echo",
+                        "args": {"message": "workflow ok"},
+                        "expected_outcome": "Echoes message",
+                        "requires_permission": False,
+                    }
+                ],
+            },
+        )
+        assert wf.status_code == 201
+        wf_id = wf.json()["id"]
+
+        run = client.post(f"/workflows/{wf_id}/run")
+        assert run.status_code == 202
+        task = _wait_for_terminal(client, run.json()["task_id"])
+        assert task["status"] == "completed"
+        assert task["summary"] == "workflow ok"
+
+        assert client.delete(f"/memory/notes/{note_id}").status_code == 200
+        assert client.delete(f"/workflows/{wf_id}").status_code == 200

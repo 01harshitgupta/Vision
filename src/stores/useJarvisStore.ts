@@ -2,14 +2,17 @@ import { create } from 'zustand'
 import {
   AgentStateSchema,
   PermissionTierSchema,
+  type AgentMode,
   type AgentState,
   type AuditLogEntry,
   type ChatEntry,
   type HealthResponse,
+  type MemoryNote,
   type PermissionRequestItem,
   type TimelineStep,
   type ToolSpec,
   type VoiceStatus,
+  type WorkflowItem,
   type WSEvent
 } from '@/types/protocol'
 
@@ -17,6 +20,7 @@ interface JarvisStore {
   backendConnected: boolean
   wsConnected: boolean
   agentState: AgentState
+  agentMode: AgentMode
   statusMessage: string
   activeTaskId: string | null
   activeGoal: string | null
@@ -30,6 +34,9 @@ interface JarvisStore {
   pendingPermission: PermissionRequestItem | null
   auditOpen: boolean
   auditEntries: AuditLogEntry[]
+  memoryOpen: boolean
+  memoryNotes: MemoryNote[]
+  workflows: WorkflowItem[]
   voiceStatus: VoiceStatus | null
   autoSpeak: boolean
   isListening: boolean
@@ -38,6 +45,7 @@ interface JarvisStore {
 
   setBackendConnected: (connected: boolean) => void
   setWsConnected: (connected: boolean) => void
+  setAgentMode: (mode: AgentMode) => void
   setHealth: (health: HealthResponse | null) => void
   setTools: (tools: ToolSpec[]) => void
   setSubmitting: (submitting: boolean) => void
@@ -46,6 +54,9 @@ interface JarvisStore {
   setPendingPermission: (req: PermissionRequestItem | null) => void
   setAuditOpen: (open: boolean) => void
   setAuditEntries: (entries: AuditLogEntry[]) => void
+  setMemoryOpen: (open: boolean) => void
+  setMemoryNotes: (notes: MemoryNote[]) => void
+  setWorkflows: (workflows: WorkflowItem[]) => void
   setVoiceStatus: (status: VoiceStatus | null) => void
   setAutoSpeak: (enabled: boolean) => void
   setListening: (listening: boolean) => void
@@ -67,6 +78,7 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   backendConnected: false,
   wsConnected: false,
   agentState: 'Idle',
+  agentMode: 'default',
   statusMessage: 'Ready',
   activeTaskId: null,
   activeGoal: null,
@@ -80,6 +92,9 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   pendingPermission: null,
   auditOpen: false,
   auditEntries: [],
+  memoryOpen: false,
+  memoryNotes: [],
+  workflows: [],
   voiceStatus: null,
   autoSpeak: true,
   isListening: false,
@@ -88,6 +103,7 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
 
   setBackendConnected: (connected) => set({ backendConnected: connected }),
   setWsConnected: (connected) => set({ wsConnected: connected }),
+  setAgentMode: (agentMode) => set({ agentMode }),
   setHealth: (health) =>
     set((state) => ({
       health,
@@ -102,6 +118,9 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   setPendingPermission: (pendingPermission) => set({ pendingPermission }),
   setAuditOpen: (auditOpen) => set({ auditOpen }),
   setAuditEntries: (auditEntries) => set({ auditEntries }),
+  setMemoryOpen: (memoryOpen) => set({ memoryOpen }),
+  setMemoryNotes: (memoryNotes) => set({ memoryNotes }),
+  setWorkflows: (workflows) => set({ workflows }),
   setVoiceStatus: (voiceStatus) => set({ voiceStatus }),
   setAutoSpeak: (autoSpeak) => set({ autoSpeak }),
   setListening: (isListening) =>

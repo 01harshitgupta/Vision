@@ -87,11 +87,25 @@
 - [x] `pytest` passes — 32/32 passed (`test_path_guard.py`, `test_file_ops.py`, `test_browser.py`, plus all Phase 1–3 tests)
 - [x] Committed & pushed to `origin/main`
 
-### Phase 5 — Memory & Advanced Agent (`pending`)
-- [ ] SQLite persistence with numbered SQL migrations
-- [ ] Multi-step task execution with retry/recovery
-- [ ] Reusable workflows save/replay
-- [ ] Specialized planner modes (developer, research)
+### Phase 5 — Memory & Advanced Agent (`completed`)
+- [x] SQLite numbered migration runner (`backend/memory/db.py`, `migrations/001_initial.sql`) with full schema (`conversations`, `messages`, `tasks`, `task_steps`, `preferences`, `workflows`, `audit_log`, `memory_notes`)
+- [x] `MemoryRepository` (`backend/memory/repository.py`) with full CRUD & foreign-key integrity
+- [x] Memory tools (`backend/tools/memory_tool.py`): `remember` (`write`), `recall` (`read`)
+- [x] Strict `CommandAllowlist` (`backend/security/command_allowlist.py`, `backend/config/allowed_commands.json`) + `run_terminal` / `run_tests` (`terminal` tier, `shell=False`, `PathGuard` cwd)
+- [x] REST routes (`backend/api/routes_memory.py`): `/conversations`, `/memory/preferences/{key}`, `/memory/notes`, `/workflows` + `/workflows/{id}/run`
+- [x] Specialized planner modes (`default`, `developer`, `research`) with injected memory notes & recent conversation history
+- [x] Bounded retry with backoff for safe `READ` tools + task/message persistence in `TaskOrchestrator` + `submit_plan` for workflow replay
+- [x] Frontend `MemoryPanel` drawer (notes CRUD + workflow run/delete) and Planner Mode selector (`Default` / `Developer` / `Research`)
+- [x] Fixed `vitest.config.ts` `include` scope so Vitest ignores Playwright template `.spec.ts` files inside `backend/.venv/`
+
+#### Phase 5 Verification Checklist
+- [x] `ruff check .` passes — All checks passed
+- [x] `pytest` passes — 35/35 passed (0 warnings)
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes — 9/9 passed (`vitest`)
+- [x] `npm run build` succeeds
+- [x] Live Phase 5 backend smoke test confirmed `ok`, `ollama=True`, `model=qwen2.5:3b-instruct`, `tools=25`, `/memory/notes`, `/workflows`, `/conversations`
+- [x] Committed & pushed to `origin/main`
 
 ### Phase 6 — Hardening (`pending`)
 - [ ] Full test coverage & security testing

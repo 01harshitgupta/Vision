@@ -3,18 +3,23 @@ import {
   CancelResponseSchema,
   CommandResponseSchema,
   HealthResponseSchema,
+  MemoryNoteSchema,
   PermissionDecisionResponseSchema,
   ToolSpecSchema,
   TranscriptionResponseSchema,
   VoiceStatusSchema,
+  WorkflowSchema,
+  type AgentMode,
   type AuditLogEntry,
   type CancelResponse,
   type CommandResponse,
   type HealthResponse,
+  type MemoryNote,
   type PermissionDecisionResponse,
   type ToolSpec,
   type TranscriptionResponse,
-  type VoiceStatus
+  type VoiceStatus,
+  type WorkflowItem
 } from '@/types/protocol'
 import { z } from 'zod'
 
@@ -47,11 +52,11 @@ export class JarvisApiClient {
     return z.array(ToolSpecSchema).parse(data)
   }
 
-  async submitCommand(instruction: string): Promise<CommandResponse> {
+  async submitCommand(instruction: string, mode: AgentMode = 'default'): Promise<CommandResponse> {
     const res = await fetch(`${this.baseUrl}/commands`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ instruction })
+      body: JSON.stringify({ instruction, mode })
     })
     const data = await parseJsonOrThrow(res)
     return CommandResponseSchema.parse(data)
@@ -121,5 +126,49 @@ export class JarvisApiClient {
       throw new Error(detail || `HTTP ${res.status}`)
     }
     return res.blob()
+  }
+
+  async listMemoryNotes(): Promise<MemoryNote[]> {
+    const res = await fetch(`${this.baseUrl}/memory/notes`)
+    const data = await parseJsonOrThrow(res)
+    return z.array(MemoryNoteSchema).parse(data)
+  }
+
+  async createMemoryNote(content: string, kind = 'fact'): Promise<MemoryNote> {
+    const res = await fetch(`${this.baseUrl}/memory/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, kind })
+    })
+    const data = await parseJsonOrThrow(res)
+    return MemoryNoteSchema.parse(data)
+  }
+
+  async deleteMemoryNote(noteId: string): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/memory/notes/${encodeURIComponent(noteId)}`, {
+      method: 'DELETE'
+    })
+    await parseJsonOrThrow(res)
+  }
+
+  async listWorkflows(): Promise<WorkflowItem[]> {
+    const res = await fetch(`${this.baseUrl}/workflows`)
+    const data = await parseJsonOrThrow(res)
+    return z.array(WorkflowSchema).parse(data)
+  }
+
+  async runWorkflow(workflowId: string): Promise<CommandResponse> {
+    const res = await fetch(`${this.baseUrl}/workflows/${encodeURIComponent(workflowId)}/run`, {
+      method: 'POST'
+    })
+    const data = await parseJsonOrThrow(res)
+    return CommandResponseSchema.parse(data)
+  }
+
+  async deleteWorkflow(workflowId: string): Promise<void> {
+    const res = await fetch(`${this.baseUrl}/workflows/${encodeURIComponent(workflowId)}`, {
+      method: 'DELETE'
+    })
+    await parseJsonOrThrow(res)
   }
 }

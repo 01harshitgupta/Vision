@@ -108,6 +108,7 @@ class TaskRecord(BaseModel):
 class CommandRequest(BaseModel):
     instruction: str = Field(..., min_length=1, max_length=4000)
     conversation_id: str | None = None
+    mode: str = Field(default="default", pattern="^(default|developer|research)$")
 
 
 class CommandResponse(BaseModel):
