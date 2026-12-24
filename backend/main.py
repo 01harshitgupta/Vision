@@ -16,6 +16,7 @@ from agent.verifier import ActionVerifier
 from api.routes_commands import router as commands_router
 from api.routes_security import router as security_router
 from api.routes_tasks import router as tasks_router
+from api.routes_voice import router as voice_router
 from api.ws import WebSocketManager
 from api.ws import router as ws_router
 from config import Settings, get_settings
@@ -34,6 +35,9 @@ from tools.ui_automation import (
     build_focus_window_tool,
     build_read_ui_tool,
 )
+from voice.stt import SpeechToText
+from voice.tts import TextToSpeech
+from voice.wakeword import WakeWordDetector
 
 
 def create_app(
@@ -42,6 +46,8 @@ def create_app(
     app_launcher: AppLauncher | None = None,
     audit_log: AuditLog | None = None,
     verifier: ActionVerifier | None = None,
+    stt: SpeechToText | None = None,
+    tts: TextToSpeech | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
 
@@ -90,11 +96,18 @@ def create_app(
         audit_log=db_audit,
     )
     health_service = HealthService(version=cfg.version, ollama=ollama)
+    voice_stt = stt or SpeechToText(
+        model_name=cfg.whisper_model,
+        idle_unload_seconds=cfg.whisper_idle_unload_seconds,
+    )
+    voice_tts = tts or TextToSpeech(voices_dir=cfg.piper_voices_dir)
+    voice_wakeword = WakeWordDetector(enabled=cfg.wakeword_enabled)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         yield
         await app.state.orchestrator.shutdown()
+        app.state.stt.unload()
 
     app = FastAPI(title="JARVIS Backend", version=cfg.version, lifespan=lifespan)
     app.state.settings = cfg
@@ -105,6 +118,9 @@ def create_app(
     app.state.permissions = permissions
     app.state.orchestrator = orchestrator
     app.state.health_service = health_service
+    app.state.stt = voice_stt
+    app.state.tts = voice_tts
+    app.state.wakeword = voice_wakeword
 
     app.add_middleware(
         CORSMiddleware,
@@ -126,6 +142,7 @@ def create_app(
     app.include_router(commands_router)
     app.include_router(tasks_router)
     app.include_router(security_router)
+    app.include_router(voice_router)
     app.include_router(ws_router)
     return app
 

@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cpu, History, PlugZap, ShieldCheck, Terminal, Wifi, WifiOff } from 'lucide-react'
+import {
+  Cpu,
+  History,
+  PlugZap,
+  ShieldCheck,
+  Terminal,
+  Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff
+} from 'lucide-react'
 import { ApprovalDialog } from '@/components/ApprovalDialog'
 import { AuditLogViewer } from '@/components/AuditLogViewer'
 import { ChatInput } from '@/components/ChatInput'
@@ -7,7 +17,9 @@ import { ChatMessage } from '@/components/ChatMessage'
 import { EmergencyStopButton } from '@/components/EmergencyStopButton'
 import { StatusPill } from '@/components/StatusPill'
 import { TaskTimeline } from '@/components/TaskTimeline'
+import { VoiceButton } from '@/components/VoiceButton'
 import { JarvisApiClient } from '@/lib/api'
+import { AudioRecorder, SpeechPlayer } from '@/lib/audio'
 import { JarvisWSClient } from '@/lib/ws'
 import { useJarvisStore } from '@/stores/useJarvisStore'
 
@@ -32,6 +44,11 @@ export function App(): React.JSX.Element {
     pendingPermission,
     auditOpen,
     auditEntries,
+    voiceStatus,
+    autoSpeak,
+    isListening,
+    isTranscribing,
+    isSpeaking,
     setBackendConnected,
     setWsConnected,
     setHealth,
@@ -42,6 +59,11 @@ export function App(): React.JSX.Element {
     setPendingPermission,
     setAuditOpen,
     setAuditEntries,
+    setVoiceStatus,
+    setAutoSpeak,
+    setListening,
+    setTranscribing,
+    setSpeaking,
     addUserMessage,
     addErrorMessage,
     handleWSEvent
@@ -50,16 +72,20 @@ export function App(): React.JSX.Element {
   const [permissionBusy, setPermissionBusy] = useState(false)
   const [auditLoading, setAuditLoading] = useState(false)
   const apiRef = useRef<JarvisApiClient | null>(null)
+  const recorderRef = useRef<AudioRecorder>(new AudioRecorder())
+  const playerRef = useRef<SpeechPlayer>(new SpeechPlayer())
+  const lastSpokenIdRef = useRef<string | null>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
 
   const isBusy = useMemo(
     () =>
       activeTaskId !== null ||
+      isSpeaking ||
       agentState === 'Thinking' ||
       agentState === 'Planning' ||
       agentState === 'Executing' ||
       agentState === 'WaitingPermission',
-    [activeTaskId, agentState]
+    [activeTaskId, agentState, isSpeaking]
   )
 
   const refreshAudit = useCallback(async () => {
@@ -93,10 +119,15 @@ export function App(): React.JSX.Element {
 
       const refreshHealth = async () => {
         try {
-          const [healthRes, toolsRes] = await Promise.all([api.getHealth(), api.listTools()])
+          const [healthRes, toolsRes, voiceRes] = await Promise.all([
+            api.getHealth(),
+            api.listTools(),
+            api.getVoiceStatus().catch(() => null)
+          ])
           if (cancelled) return
           setHealth(healthRes)
           setTools(toolsRes)
+          setVoiceStatus(voiceRes)
         } catch {
           if (cancelled) return
           setBackendConnected(false)
@@ -121,12 +152,32 @@ export function App(): React.JSX.Element {
       cancelled = true
       if (pollTimer) clearInterval(pollTimer)
       wsClient?.disconnect()
+      playerRef.current.stop()
+      void recorderRef.current.cancel()
     }
-  }, [handleWSEvent, setBackendConnected, setHealth, setTools, setWsConnected])
+  }, [handleWSEvent, setBackendConnected, setHealth, setTools, setVoiceStatus, setWsConnected])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
+
+  // Auto-speak new assistant messages when enabled & TTS engine available
+  useEffect(() => {
+    if (!autoSpeak || !voiceStatus?.tts.available || !apiRef.current) return
+    const latest = messages[messages.length - 1]
+    if (!latest || latest.role !== 'assistant' || latest.id === lastSpokenIdRef.current) return
+    lastSpokenIdRef.current = latest.id
+
+    const api = apiRef.current
+    void api
+      .synthesizeSpeech(latest.content)
+      .then((wav) => {
+        playerRef.current.play(wav, setSpeaking)
+      })
+      .catch(() => {
+        setSpeaking(false)
+      })
+  }, [autoSpeak, messages, setSpeaking, voiceStatus?.tts.available])
 
   const handleSend = async (instruction: string) => {
     const api = apiRef.current
@@ -144,6 +195,14 @@ export function App(): React.JSX.Element {
   }
 
   const handleStop = async () => {
+    // Immediately interrupt audio playback and recording even if no backend task is active
+    playerRef.current.stop()
+    setSpeaking(false)
+    if (isListening) {
+      await recorderRef.current.cancel()
+      setListening(false)
+    }
+
     const api = apiRef.current
     if (!api || !activeTaskId) return
     try {
@@ -151,6 +210,42 @@ export function App(): React.JSX.Element {
       setPendingPermission(null)
     } catch (err) {
       addErrorMessage(err instanceof Error ? err.message : 'Failed to cancel task.')
+    }
+  }
+
+  const handleVoiceToggle = async () => {
+    const api = apiRef.current
+    if (!api) return
+
+    // Interrupt TTS playback as soon as the user starts speaking
+    playerRef.current.stop()
+    setSpeaking(false)
+
+    if (isListening) {
+      setListening(false)
+      setTranscribing(true)
+      try {
+        const wavBlob = await recorderRef.current.stop()
+        const result = await api.transcribeAudio(wavBlob)
+        if (!result.speech_detected || !result.text.trim()) {
+          addErrorMessage('No speech detected. Please try again.')
+          return
+        }
+        await handleSend(result.text.trim())
+      } catch (err) {
+        addErrorMessage(err instanceof Error ? err.message : 'Voice transcription failed.')
+      } finally {
+        setTranscribing(false)
+      }
+      return
+    }
+
+    try {
+      await recorderRef.current.start()
+      setListening(true)
+    } catch (err) {
+      addErrorMessage(err instanceof Error ? err.message : 'Could not access microphone.')
+      setListening(false)
     }
   }
 
@@ -188,11 +283,37 @@ export function App(): React.JSX.Element {
           </div>
           <div>
             <h1 className="text-sm font-semibold tracking-widest text-zinc-100">JARVIS</h1>
-            <p className="text-[11px] text-zinc-500">Phase 2 · Desktop Automation Agent</p>
+            <p className="text-[11px] text-zinc-500">Phase 3 · Voice &amp; Desktop Agent</p>
           </div>
         </div>
 
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !autoSpeak
+              setAutoSpeak(next)
+              if (!next) {
+                playerRef.current.stop()
+                setSpeaking(false)
+              }
+            }}
+            title={
+              voiceStatus
+                ? `Auto-speak (${voiceStatus.tts.engine})`
+                : 'Toggle spoken responses'
+            }
+            aria-label={autoSpeak ? 'Mute spoken responses' : 'Enable spoken responses'}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] transition-colors ${
+              autoSpeak && voiceStatus?.tts.available
+                ? 'border-amber-accent/40 bg-amber-accent/10 text-amber-soft'
+                : 'border-border bg-surface text-zinc-400 hover:bg-obsidian'
+            }`}
+          >
+            {autoSpeak ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {voiceStatus?.tts.available ? voiceStatus.tts.engine : 'TTS'}
+          </button>
+
           <button
             type="button"
             onClick={handleToggleAudit}
@@ -348,18 +469,28 @@ export function App(): React.JSX.Element {
 
           {/* Bottom Bar */}
           <footer className="flex shrink-0 items-center gap-3 border-t border-border bg-charcoal px-5 py-3">
+            <VoiceButton
+              listening={isListening}
+              transcribing={isTranscribing}
+              disabled={!backendConnected || isSubmitting || !voiceStatus?.stt.available}
+              onToggle={() => void handleVoiceToggle()}
+            />
             <ChatInput
-              disabled={!backendConnected || isSubmitting || isBusy}
+              disabled={!backendConnected || isSubmitting || activeTaskId !== null || isListening}
               placeholder={
                 !backendConnected
                   ? 'Waiting for JARVIS backend...'
-                  : isBusy
-                    ? statusMessage || 'Executing task...'
-                    : 'Give JARVIS a command (e.g. "open notepad")...'
+                  : isListening
+                    ? 'Listening... click mic to stop and send'
+                    : isTranscribing
+                      ? 'Transcribing speech...'
+                      : activeTaskId !== null
+                        ? statusMessage || 'Executing task...'
+                        : 'Give JARVIS a command (type or click mic)...'
               }
               onSubmit={(text) => void handleSend(text)}
             />
-            <EmergencyStopButton active={isBusy} onStop={() => void handleStop()} />
+            <EmergencyStopButton active={isBusy || isListening} onStop={() => void handleStop()} />
           </footer>
         </main>
 

@@ -162,6 +162,23 @@ class AuditLogEntry(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class SpeakRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+
+
+class TranscriptionResponse(BaseModel):
+    text: str
+    language: str | None = None
+    duration_seconds: float
+    speech_detected: bool
+
+
+class VoiceStatusResponse(BaseModel):
+    stt: dict[str, Any]
+    tts: dict[str, Any]
+    wakeword: dict[str, Any]
+
+
 class WSEvent(BaseModel):
     type: str
     payload: dict[str, Any]

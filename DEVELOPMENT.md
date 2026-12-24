@@ -51,12 +51,28 @@
 - [x] Committed & pushed to `origin/main`
 - [ ] Interactive desktop check (run `npm run dev` in interactive Windows session): confirm live `screenshot`, `read_ui`, `focus_window`, and an approved `type_text` step in `ApprovalDialog` (background agent shell has no foreground window / GDI screen access)
 
-### Phase 3 — Voice (`pending`)
-- [ ] `faster-whisper` (CPU, int8) STT
-- [ ] Piper (ONNX) TTS
-- [ ] VAD (`webrtcvad` / `silero-vad`)
-- [ ] Push-to-talk + interrupt/stop
-- [ ] Optional wake word (`openwakeword`)
+### Phase 3 — Voice (`completed` — live mic test pending interactive session)
+- [x] Backend voice deps installed: `faster-whisper==1.2.1` (`ctranslate2`, `onnxruntime`, `tokenizers<1`), `piper-tts==1.9.2`, `numpy`, `sounddevice`
+- [x] Pure-NumPy RMS/energy VAD (`backend/voice/vad.py`) with 16-bit PCM WAV codec (zero C++ build tools needed)
+- [x] Lazy-loading `SpeechToText` (`backend/voice/stt.py`, CPU `int8`, idle unload)
+- [x] Offline `TextToSpeech` (`backend/voice/tts.py`, Piper ONNX primary supporting `piper_tts`/`piper` + Windows SAPI5 offline fallback)
+- [x] Optional `WakeWordDetector` stub behind `WAKEWORD_ENABLED=false` (`backend/voice/wakeword.py`)
+- [x] REST routes `GET /voice/status`, `POST /voice/transcribe` (raw `audio/wav`, 10 MB cap), `POST /voice/speak` (`audio/wav` + `X-JARVIS-TTS-Engine`)
+- [x] Frontend `AudioRecorder` (16 kHz mono PCM16 WAV), `SpeechPlayer` (interruptible WAV playback), `VoiceButton`, Auto-Speak toggle in topbar, Emergency STOP cancels speech & recording
+- [x] Fixed `piper_tts` import compatibility (no deprecation warning in `piper-tts` 1.9.2)
+- [x] Fixed Windows backend cleanup in `electron/main.ts` (`taskkill /pid <pid> /T /F` so `.venv` shim and child `python.exe` both exit and stale backends don't block port `8765`)
+
+#### Phase 3 Verification Checklist
+- [x] `ruff check .` passes — All checks passed
+- [x] `pytest` passes — 26/26 passed (0 warnings)
+- [x] `npm run typecheck` passes
+- [x] `npm test` passes — 8/8 passed (`vitest`)
+- [x] `npm run build` succeeds
+- [x] Live `/voice/status` confirms `faster-whisper` (`cpu`, `int8`, lazy), `piper_installed=true`, `sapi5_available=true`, `wakeword.enabled=false`
+- [x] Live `/voice/speak` verified on `127.0.0.1:8765` (`200`, `sapi5`, `101662 bytes`, `RIFF` WAV header)
+- [x] Committed & pushed to `origin/main`
+- [ ] Interactive mic check: restart backend (if an older Phase 2 instance is running on port `8765`), launch `npm run dev`, click mic button to speak a command, and confirm spoken response (first Whisper transcription downloads `base` weights once into HuggingFace cache)
+- [ ] Optional Piper voice upgrade: place any `.onnx` + `.onnx.json` Piper voice model in `resources/voices/` to switch automatically from `sapi5` to `piper`
 
 ### Phase 4 — Browser & File Agent (`pending`)
 - [ ] Playwright Chromium browser tools

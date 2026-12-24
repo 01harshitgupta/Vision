@@ -5,6 +5,8 @@ import { ChatInput } from '@/components/ChatInput'
 import { EmergencyStopButton } from '@/components/EmergencyStopButton'
 import { ApprovalDialog } from '@/components/ApprovalDialog'
 import { AuditLogViewer } from '@/components/AuditLogViewer'
+import { VoiceButton } from '@/components/VoiceButton'
+import { encodePcm16Wav } from '@/lib/audio'
 import { useJarvisStore } from '@/stores/useJarvisStore'
 
 describe('JARVIS Phase 1 UI & Store', () => {
@@ -143,5 +145,41 @@ describe('JARVIS Phase 1 UI & Store', () => {
     expect(screen.getByLabelText('Audit log viewer')).toBeInTheDocument()
     expect(screen.getByText('launch_app')).toBeInTheDocument()
     expect(screen.getByText('success')).toBeInTheDocument()
+  })
+
+  it('renders VoiceButton states and toggles cleanly', () => {
+    let toggled = 0
+    const { rerender } = render(
+      <VoiceButton listening={false} onToggle={() => (toggled += 1)} />
+    )
+    fireEvent.click(screen.getByLabelText('Start voice command'))
+    expect(toggled).toBe(1)
+
+    rerender(<VoiceButton listening={true} onToggle={() => (toggled += 1)} />)
+    const stopBtn = screen.getByLabelText('Stop recording')
+    expect(stopBtn).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(stopBtn)
+    expect(toggled).toBe(2)
+
+    rerender(<VoiceButton listening={false} transcribing={true} onToggle={() => undefined} />)
+    expect(screen.getByLabelText('Transcribing audio')).toBeDisabled()
+  })
+
+  it('encodes PCM16 mono WAV with valid RIFF/WAVE header', async () => {
+    const samples = new Float32Array([0, 0.25, -0.25, 0.5])
+    const blob = encodePcm16Wav(samples, 16000)
+    expect(blob.type).toBe('audio/wav')
+    expect(blob.size).toBe(44 + samples.length * 2)
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result as ArrayBuffer)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsArrayBuffer(blob)
+    })
+    const header = new Uint8Array(buffer, 0, 12)
+    const riff = String.fromCharCode(...header.slice(0, 4))
+    const wave = String.fromCharCode(...header.slice(8, 12))
+    expect(riff).toBe('RIFF')
+    expect(wave).toBe('WAVE')
   })
 })

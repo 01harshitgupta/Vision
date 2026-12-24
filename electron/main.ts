@@ -75,7 +75,16 @@ async function ensureBackendRunning(): Promise<void> {
 function stopBackend(): void {
   if (backendProcess && backendOwnedByUs) {
     try {
-      backendProcess.kill()
+      const pid = backendProcess.pid
+      if (process.platform === 'win32' && pid) {
+        // Kill the full process tree so venv wrapper + child Python process both exit cleanly
+        spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true
+        })
+      } else {
+        backendProcess.kill()
+      }
     } catch (err) {
       console.error('[JARVIS] Failed to stop backend:', err)
     }

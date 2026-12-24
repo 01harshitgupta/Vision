@@ -9,6 +9,7 @@ import {
   type PermissionRequestItem,
   type TimelineStep,
   type ToolSpec,
+  type VoiceStatus,
   type WSEvent
 } from '@/types/protocol'
 
@@ -29,6 +30,11 @@ interface JarvisStore {
   pendingPermission: PermissionRequestItem | null
   auditOpen: boolean
   auditEntries: AuditLogEntry[]
+  voiceStatus: VoiceStatus | null
+  autoSpeak: boolean
+  isListening: boolean
+  isTranscribing: boolean
+  isSpeaking: boolean
 
   setBackendConnected: (connected: boolean) => void
   setWsConnected: (connected: boolean) => void
@@ -40,6 +46,11 @@ interface JarvisStore {
   setPendingPermission: (req: PermissionRequestItem | null) => void
   setAuditOpen: (open: boolean) => void
   setAuditEntries: (entries: AuditLogEntry[]) => void
+  setVoiceStatus: (status: VoiceStatus | null) => void
+  setAutoSpeak: (enabled: boolean) => void
+  setListening: (listening: boolean) => void
+  setTranscribing: (transcribing: boolean) => void
+  setSpeaking: (speaking: boolean) => void
   addUserMessage: (content: string) => void
   addErrorMessage: (content: string, taskId?: string) => void
   handleWSEvent: (event: WSEvent) => void
@@ -69,6 +80,11 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   pendingPermission: null,
   auditOpen: false,
   auditEntries: [],
+  voiceStatus: null,
+  autoSpeak: true,
+  isListening: false,
+  isTranscribing: false,
+  isSpeaking: false,
 
   setBackendConnected: (connected) => set({ backendConnected: connected }),
   setWsConnected: (connected) => set({ wsConnected: connected }),
@@ -86,6 +102,19 @@ export const useJarvisStore = create<JarvisStore>((set) => ({
   setPendingPermission: (pendingPermission) => set({ pendingPermission }),
   setAuditOpen: (auditOpen) => set({ auditOpen }),
   setAuditEntries: (auditEntries) => set({ auditEntries }),
+  setVoiceStatus: (voiceStatus) => set({ voiceStatus }),
+  setAutoSpeak: (autoSpeak) => set({ autoSpeak }),
+  setListening: (isListening) =>
+    set((state) => ({
+      isListening,
+      agentState: isListening
+        ? 'Listening'
+        : state.agentState === 'Listening'
+          ? 'Idle'
+          : state.agentState
+    })),
+  setTranscribing: (isTranscribing) => set({ isTranscribing }),
+  setSpeaking: (isSpeaking) => set({ isSpeaking }),
 
   addUserMessage: (content) =>
     set((state) => ({

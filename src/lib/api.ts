@@ -5,12 +5,16 @@ import {
   HealthResponseSchema,
   PermissionDecisionResponseSchema,
   ToolSpecSchema,
+  TranscriptionResponseSchema,
+  VoiceStatusSchema,
   type AuditLogEntry,
   type CancelResponse,
   type CommandResponse,
   type HealthResponse,
   type PermissionDecisionResponse,
-  type ToolSpec
+  type ToolSpec,
+  type TranscriptionResponse,
+  type VoiceStatus
 } from '@/types/protocol'
 import { z } from 'zod'
 
@@ -82,5 +86,40 @@ export class JarvisApiClient {
     const res = await fetch(`${this.baseUrl}/audit?limit=${encodeURIComponent(String(limit))}`)
     const data = await parseJsonOrThrow(res)
     return z.array(AuditLogEntrySchema).parse(data)
+  }
+
+  async getVoiceStatus(): Promise<VoiceStatus> {
+    const res = await fetch(`${this.baseUrl}/voice/status`)
+    const data = await parseJsonOrThrow(res)
+    return VoiceStatusSchema.parse(data)
+  }
+
+  async transcribeAudio(wavBlob: Blob): Promise<TranscriptionResponse> {
+    const res = await fetch(`${this.baseUrl}/voice/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: wavBlob
+    })
+    const data = await parseJsonOrThrow(res)
+    return TranscriptionResponseSchema.parse(data)
+  }
+
+  async synthesizeSpeech(text: string): Promise<Blob> {
+    const res = await fetch(`${this.baseUrl}/voice/speak`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        const body = (await res.json()) as { detail?: string }
+        if (body.detail) detail = body.detail
+      } catch {
+        // ignore non-JSON body
+      }
+      throw new Error(detail || `HTTP ${res.status}`)
+    }
+    return res.blob()
   }
 }

@@ -51,6 +51,22 @@ class Settings:
         )
     )
 
+    # Voice settings (Phase 3)
+    whisper_model: str = field(default_factory=lambda: os.getenv("WHISPER_MODEL", "base"))
+    whisper_idle_unload_seconds: float = field(
+        default_factory=lambda: float(os.getenv("WHISPER_IDLE_UNLOAD_SECONDS", "300"))
+    )
+    piper_voices_dir: Path = field(
+        default_factory=lambda: Path(
+            os.getenv("PIPER_VOICES_DIR", str(PROJECT_ROOT / "resources" / "voices"))
+        )
+    )
+    wakeword_enabled: bool = field(
+        default_factory=lambda: (
+            os.getenv("WAKEWORD_ENABLED", "false").lower() in ("1", "true", "yes")
+        )
+    )
+
     cors_origins: list[str] = field(
         default_factory=lambda: _parse_csv(
             os.getenv(

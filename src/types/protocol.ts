@@ -102,6 +102,34 @@ export const CancelResponseSchema = z.object({
 })
 export type CancelResponse = z.infer<typeof CancelResponseSchema>
 
+export const VoiceStatusSchema = z.object({
+  stt: z.object({
+    engine: z.string(),
+    available: z.boolean(),
+    model: z.string().optional(),
+    loaded: z.boolean().optional()
+  }),
+  tts: z.object({
+    engine: z.string(),
+    available: z.boolean(),
+    piper_model: z.string().nullable().optional()
+  }),
+  wakeword: z.object({
+    enabled: z.boolean(),
+    engine: z.string(),
+    available: z.boolean()
+  })
+})
+export type VoiceStatus = z.infer<typeof VoiceStatusSchema>
+
+export const TranscriptionResponseSchema = z.object({
+  text: z.string(),
+  language: z.string().nullable().optional(),
+  duration_seconds: z.number(),
+  speech_detected: z.boolean()
+})
+export type TranscriptionResponse = z.infer<typeof TranscriptionResponseSchema>
+
 export const WSEventSchema = z.object({
   type: z.string(),
   payload: z.record(z.unknown()),
